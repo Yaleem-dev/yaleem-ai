@@ -86,8 +86,8 @@ class YaleemAccessibilityService : AccessibilityService() {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 mainExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
                         try {
                             val bitmap = Bitmap.wrapHardwareBuffer(
                                 screenshot.hardwareBuffer,

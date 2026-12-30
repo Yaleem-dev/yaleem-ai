@@ -31,8 +31,30 @@ jobs:
           java-version: '17'
           cache: gradle
 
+      # The runner image already ships an Android SDK. We only accept its licenses and
+      # make sure the platform this project compiles against is installed — the
+      # android-actions/setup-android action is avoided because it calls `sdkmanager tools`,
+      # a package that no longer exists in cmdline-tools 16+.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Android SDK at: $SDK"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+          SDKMGR="$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$SDKMGR" ]; then
+            echo "No sdkmanager in the runner image — relying on the preinstalled SDK."
+            exit 0
+          fi
+
+          echo "sdkmanager: $SDKMGR"
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+
+          echo "Installed platforms:"; ls "$SDK/platforms" || true
+          echo "Installed build-tools:"; ls "$SDK/build-tools" || true
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
