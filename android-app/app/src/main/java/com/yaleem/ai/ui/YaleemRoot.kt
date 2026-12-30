@@ -312,7 +312,7 @@ private fun MemoryTab(vm: YaleemViewModel) {
 
         if (vm.turns.isEmpty() && vm.notes.isEmpty() && vm.plans.isEmpty() && vm.inbound.isEmpty()) {
             Text(
-                text = "Nothing stored yet. Everything you type and every /note lands in a local SQLite file with an FTS5 index — searchable by /notes <query>, never uploaded.",
+                text = "Nothing stored yet. Everything you type and every /note lands in a local SQLite file with a full-text index when the device supports one — searchable by /notes <query>, never uploaded.",
                 color = TextMuted,
                 fontSize = 14.sp,
                 lineHeight = 20.sp

@@ -21,7 +21,7 @@ park themselves and offer to turn mobile data on instead of timing out.
 | Piece | What it does |
 |---|---|
 | `data/SettingsStore.kt` | `EncryptedSharedPreferences` (Keystore master key) for `GEMINI_API_KEY`, `GROQ_API_KEY`, `HUB_WEBHOOK_URL` — typed in the Keys tab, never compiled in |
-| `data/MemoryDb.kt` | SQLite + FTS5 (`chat_turns_fts`, `notes_fts`, external-content, trigger-synced) holding chat turns, notes, plans and captured notifications |
+| `data/MemoryDb.kt` | SQLite holding chat turns, notes, plans and captured notifications; the full-text index is optional — fts5, else fts4, else a `LIKE '%term%'` fallback, decided at runtime so a device without FTS never crashes on startup |
 | `core/Commands.kt` | The command table; `requiresNetwork` lives on every entry |
 | `core/CommandRouter.kt` | 0ms local router — offline verbs run on-device, online verbs gate on connectivity |
 | `core/DeviceController.kt` | Torch, volume, battery, app launch, timers/alarms, UI actions, screenshot |
