@@ -102,10 +102,42 @@ class CommandRouter(private val context: Context) {
                     else hits.joinToString("\n") { "• ${it.text}" }
                 }
             }
+            Commands.PLAN.name -> {
+                val raw = args.trim()
+                // "/plan add <text>" and "/plan <text>" both write; "add " is only
+                // stripped when a space follows, so "address the leak" keeps its word.
+                val text = if (raw.length > 4 && raw.substring(0, 4).equals("add ", ignoreCase = true)) {
+                    raw.substring(4).trim()
+                } else {
+                    raw
+                }
+                if (text.isEmpty()) {
+                    "What's the plan? /plan <text> — or /plans to see what's stored."
+                } else {
+                    val id = db.addPlanText(text)
+                    val saved = db.recentPlans(1).firstOrNull()
+                    if (id <= 0 || saved == null) {
+                        "Could not save that plan."
+                    } else {
+                        buildString {
+                            append("Plan saved: ")
+                            append(saved.title)
+                            if (saved.body.isNotBlank()) append("\n").append(saved.body)
+                            append("\n").append(db.recentPlans(50).size).append(" plan(s) stored.")
+                        }
+                    }
+                }
+            }
             Commands.PLANS.name -> {
-                val plans = db.recentPlans(10)
-                if (plans.isEmpty()) "No plans stored yet."
-                else plans.joinToString("\n\n") { "[${it.status}] ${it.title}\n${it.body}" }
+                val plans = db.recentPlans(50)
+                if (plans.isEmpty()) {
+                    "No plans stored yet."
+                } else {
+                    "You have ${plans.size} plan(s):\n\n" + plans.joinToString("\n\n") { plan ->
+                        "[${plan.status}] ${plan.title}" +
+                            if (plan.body.isNotBlank()) "\n${plan.body}" else ""
+                    }
+                }
             }
             Commands.UI.name -> device.uiAction(args)
             Commands.SCREEN.name -> device.screenshot()

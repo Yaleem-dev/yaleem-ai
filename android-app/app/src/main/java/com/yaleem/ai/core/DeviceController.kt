@@ -1,6 +1,6 @@
 package com.yaleem.ai.core
 
-import android.app.AlarmManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
@@ -8,13 +8,10 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Build
+import android.provider.AlarmClock
 import com.yaleem.ai.data.MemoryDb
 import com.yaleem.ai.service.YaleemAccessibilityService
 import kotlinx.coroutines.suspendCancellableCoroutine
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.resume
 
@@ -140,6 +137,13 @@ class DeviceController(private val context: Context) {
         return "Timer set for $minutes min" + if (label.isBlank()) "" else " — $title"
     }
 
+    /**
+     * /alarm HH:MM — hands the request to the phone's real Clock app through
+     * AlarmClock.ACTION_SET_ALARM rather than arming a private alarm of our own.
+     * EXTRA_SKIP_UI is false, so Clock shows its set screen for the user to confirm.
+     * Success is reported only if startActivity actually returned; anything it throws is
+     * returned verbatim as the failure reason.
+     */
     fun setAlarm(timeArg: String, label: String): String {
         val parts = timeArg.trim().split(":")
         val hour = parts.getOrNull(0)?.toIntOrNull()
@@ -148,22 +152,26 @@ class DeviceController(private val context: Context) {
             return "Give me a time like 06:30 — /alarm 06:30 gym"
         }
 
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, hour)
-            set(Calendar.MINUTE, minute)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
+        val title = label.trim().ifEmpty { "Yaleem alarm" }
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_MESSAGE, title)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val at = cal.timeInMillis
-        val title = label.trim().ifEmpty { "Alarm" }
-        val id = db.addReminder(at, title, "Alarm")
-        Reminders.arm(context, id, at, title, "Alarm")
 
-        val stamp = SimpleDateFormat("EEE HH:mm", Locale.getDefault()).format(Date(at))
-        val exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
-        return "Alarm set for $stamp — $title" + if (exact) "" else " (inexact: exact-alarm permission is off)"
+        val stamp = String.format(Locale.getDefault(), "%02d:%02d", hour, minute)
+        return try {
+            context.startActivity(intent)
+            "Alarm $stamp handed to Clock — $title. Confirm it there."
+        } catch (e: ActivityNotFoundException) {
+            "No Clock app answered AlarmClock.ACTION_SET_ALARM: ${e.message}"
+        } catch (e: SecurityException) {
+            "The system refused to open the Clock app: ${e.message}"
+        } catch (e: Exception) {
+            "Could not open the Clock app: ${e.message ?: e::class.java.simpleName}"
+        }
     }
 
     // ------------------------------------------------------ accessibility actions
@@ -183,9 +191,10 @@ class DeviceController(private val context: Context) {
         return suspendCancellableCoroutine { cont ->
             service.captureScreenshot { result ->
                 val text = result.fold(
-                    onSuccess = { file ->
-                        db.addInbound("screen", "Screenshot", file.absolutePath)
-                        "Screenshot saved: ${file.name} (${file.length() / 1024} KB)"
+                    onSuccess = { shot ->
+                        db.addInbound("screen", "Screenshot", shot.uri)
+                        val kb = if (shot.sizeBytes >= 0) " (${shot.sizeBytes / 1024} KB)" else ""
+                        "Screenshot saved to ${shot.path}$kb\n${shot.uri}"
                     },
                     onFailure = { error -> "Screenshot failed: ${error.message}" }
                 )
@@ -193,8 +202,6 @@ class DeviceController(private val context: Context) {
             }
         }
     }
-
-    fun exportScreenshotDir(): File = File(context.filesDir, "screens").apply { mkdirs() }
 
     companion object {
         @Volatile

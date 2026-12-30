@@ -38,7 +38,7 @@ park themselves and offer to turn mobile data on instead of timing out.
 |---|---|---|
 | `/flash` | `/volume up\|down\|mute\|0-100` | `/battery` |
 | `/open <app>` | `/timer <min> <label>` | `/alarm HH:MM <label>` |
-| `/note <text>` | `/notes [query]` | `/plans` |
+| `/note <text>` | `/notes [query]` | `/plan <text>` · `/plans` |
 | `/ui home\|back\|recents\|quick` | `/screen` | `/help` |
 
 | 🌐 | 🌐 |

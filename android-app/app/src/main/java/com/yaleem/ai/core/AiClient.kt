@@ -16,7 +16,7 @@ import java.net.URL
  */
 object AiClient {
 
-    private const val GEMINI_MODEL = "gemini-2.0-flash"
+    private const val GEMINI_MODEL = "gemini-3.8-flash"
     private const val GROQ_MODEL = "llama-3.3-70b-versatile"
     private const val TIMEOUT_MS = 45_000
 

@@ -23,6 +23,7 @@ object Commands {
     val ALARM = CommandSpec("alarm", requiresNetwork = false, usage = "/alarm HH:MM <label>")
     val NOTE = CommandSpec("note", requiresNetwork = false, usage = "/note <text>")
     val NOTES = CommandSpec("notes", requiresNetwork = false, usage = "/notes [query]")
+    val PLAN = CommandSpec("plan", requiresNetwork = false, usage = "/plan <text>  (also /plan add <text>)")
     val PLANS = CommandSpec("plans", requiresNetwork = false, usage = "/plans")
     val UI = CommandSpec("ui", requiresNetwork = false, usage = "/ui home · back · recents · settings")
     val SCREEN = CommandSpec("screen", requiresNetwork = false, usage = "/screen")
@@ -32,7 +33,7 @@ object Commands {
 
     val ALL: List<CommandSpec> = listOf(
         FLASH, VOLUME, BATTERY, OPEN, TIMER, ALARM,
-        NOTE, NOTES, PLANS, UI, SCREEN, HELP, AI, HUB
+        NOTE, NOTES, PLAN, PLANS, UI, SCREEN, HELP, AI, HUB
     )
 
     /** Words people actually type instead of the canonical command name. */
@@ -47,7 +48,6 @@ object Commands {
         "alarms" to "alarm",
         "memo" to "note",
         "search" to "notes",
-        "plan" to "plans",
         "screenshot" to "screen",
         "ask" to "ai",
         "gpt" to "ai"

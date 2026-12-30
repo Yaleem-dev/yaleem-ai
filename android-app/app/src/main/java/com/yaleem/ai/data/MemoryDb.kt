@@ -397,6 +397,26 @@ class MemoryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         return writableDatabase.insert("plans", null, values)
     }
 
+    /**
+     * /plan <text> — the first line becomes the title, anything after the first newline
+     * becomes the body. Kept separate from [addPlan] so the router never has to guess at
+     * a title/body split.
+     */
+    fun addPlanText(text: String): Long {
+        val clean = text.trim()
+        val newline = clean.indexOf('\n')
+        val title: String
+        val body: String
+        if (newline >= 0) {
+            title = clean.substring(0, newline).trim().ifEmpty { "Plan" }
+            body = clean.substring(newline + 1).trim()
+        } else {
+            title = clean.ifEmpty { "Plan" }
+            body = ""
+        }
+        return addPlan(title, body, "open")
+    }
+
     fun recentPlans(limit: Int = 40): List<Plan> {
         val out = ArrayList<Plan>()
         try {

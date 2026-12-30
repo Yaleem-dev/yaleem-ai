@@ -2,8 +2,13 @@ package com.yaleem.ai.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ContentValues
 import android.graphics.Bitmap
+import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
@@ -68,11 +73,20 @@ class YaleemAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Where a captured frame ended up — readable path plus the content URI. */
+    data class SavedScreenshot(
+        val path: String,
+        val uri: String,
+        val sizeBytes: Long
+    )
+
     /**
-     * Android 11+ screen capture through accessibility. The PNG lands in
-     * filesDir/screens and the caller gets a Result with the file or the failure.
+     * Android 11+ screen capture through accessibility. The PNG goes to the public
+     * Gallery — MediaStore `Pictures/Yaleem` on Android 10+, the classic
+     * Environment.getExternalStoragePublicDirectory(Pictures)/Yaleem below that — so it
+     * lands in the user's photos app instead of hiding in app-private storage.
      */
-    fun captureScreenshot(onResult: (Result<File>) -> Unit) {
+    fun captureScreenshot(onResult: (Result<SavedScreenshot>) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             onResult(Result.failure(IllegalStateException("Screen capture needs Android 11+")))
             return
@@ -81,29 +95,28 @@ class YaleemAccessibilityService : AccessibilityService() {
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    private fun captureScreenshotR(onResult: (Result<File>) -> Unit) {
+    private fun captureScreenshotR(onResult: (Result<SavedScreenshot>) -> Unit) {
         try {
             takeScreenshot(
                 Display.DEFAULT_DISPLAY,
                 mainExecutor,
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                        val buffer = screenshot.hardwareBuffer
                         try {
-                            val bitmap = Bitmap.wrapHardwareBuffer(
-                                screenshot.hardwareBuffer,
-                                screenshot.colorSpace
-                            ) ?: throw IllegalStateException("empty screenshot buffer")
-                            val dir = File(filesDir, "screens").apply { mkdirs() }
-                            val file = File(dir, "yaleem-${System.currentTimeMillis()}.png")
-                            FileOutputStream(file).use { out ->
-                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            val bitmap = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                ?: throw IllegalStateException("empty screenshot buffer")
+                            val saved = try {
+                                saveScreenshot(bitmap, "yaleem-${System.currentTimeMillis()}.png")
+                            } finally {
+                                bitmap.recycle()
                             }
-                            bitmap.recycle()
-                            screenshot.hardwareBuffer.close()
-                            onResult(Result.success(file))
+                            onResult(Result.success(saved))
                         } catch (e: Exception) {
-                            Log.w(TAG, "screenshot encode failed", e)
+                            Log.w(TAG, "screenshot save failed", e)
                             onResult(Result.failure(e))
+                        } finally {
+                            runCatching { buffer.close() }
                         }
                     }
 
@@ -117,8 +130,82 @@ class YaleemAccessibilityService : AccessibilityService() {
         }
     }
 
+    // ------------------------------------------------------------- gallery write
+
+    private fun saveScreenshot(bitmap: Bitmap, name: String): SavedScreenshot =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                saveToMediaStore(bitmap, name)
+            } catch (e: Exception) {
+                // Some OEM ROMs reject the insert or hand back no stream — fall back to
+                // the classic public directory so /screen still produces a file.
+                Log.w(TAG, "MediaStore write failed, using public dir: ${e.message}")
+                saveToPublicDir(bitmap, name)
+            }
+        } else {
+            saveToPublicDir(bitmap, name)
+        }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun saveToMediaStore(bitmap: Bitmap, name: String): SavedScreenshot {
+        val resolver = contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, MIME_PNG)
+            put(MediaStore.Images.Media.RELATIVE_PATH, GALLERY_RELATIVE_PATH)
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("MediaStore refused the insert")
+
+        try {
+            val stream = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("MediaStore returned no output stream")
+            stream.use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    throw IllegalStateException("PNG encode failed")
+                }
+            }
+            val publish = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            resolver.update(uri, publish, null, null)
+
+            val size = runCatching {
+                resolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+            }.getOrNull() ?: -1L
+
+            return SavedScreenshot("$GALLERY_RELATIVE_PATH/$name", uri.toString(), size)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun saveToPublicDir(bitmap: Bitmap, name: String): SavedScreenshot {
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            GALLERY_FOLDER
+        )
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw IllegalStateException("could not create ${dir.absolutePath}")
+        }
+        val file = File(dir, name)
+        FileOutputStream(file).use { out ->
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                throw IllegalStateException("PNG encode failed")
+            }
+        }
+        MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf(MIME_PNG), null)
+        return SavedScreenshot(file.absolutePath, Uri.fromFile(file).toString(), file.length())
+    }
+
     companion object {
         private const val TAG = "YaleemA11y"
+
+        /** Gallery folder name — the tail of both storage paths. */
+        const val GALLERY_FOLDER = "Yaleem"
+        const val GALLERY_RELATIVE_PATH = "Pictures/Yaleem"
+        private const val MIME_PNG = "image/png"
 
         @Volatile
         var instance: YaleemAccessibilityService? = null
