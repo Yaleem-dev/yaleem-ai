@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Gold "Y" inside the adaptive-icon safe zone (centre 72x72) -->
+    <path
+        android:fillColor="#F5C518"
+        android:pathData="M40,36h7l7,14l7,-14h7l-10.5,21v15h-7v-15z" />
+    <path
+        android:fillColor="#F5C518"
+        android:pathData="M36,82h36v3h-36z" />
+</vector>

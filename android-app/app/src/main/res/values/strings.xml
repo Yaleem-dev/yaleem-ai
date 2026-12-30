@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Yaleem</string>
+    <string name="accessibility_summary">Global buttons and screen capture for Yaleem</string>
+    <string name="accessibility_description">Lets Yaleem press Home, Back and Recents, open Quick Settings so you can toggle mobile data, and take a screenshot when you ask for one. Yaleem does not read window text.</string>
+</resources>

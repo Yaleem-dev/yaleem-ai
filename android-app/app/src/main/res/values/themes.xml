@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Yaleem" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/yaleem_navy</item>
+        <item name="android:statusBarColor">@color/yaleem_navy</item>
+        <item name="android:navigationBarColor">@color/yaleem_navy_deep</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
