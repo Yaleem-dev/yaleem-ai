@@ -10,7 +10,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import com.yaleem.ai.MainActivity
 import com.yaleem.ai.R
+import com.yaleem.ai.receiver.PlanCheckReceiver
 import com.yaleem.ai.receiver.YaleemRemoteInputReceiver
+import com.yaleem.ai.service.WakeWordService
 
 /**
  * Every notification Yaleem posts: the wake-word prompt after a reboot, the control
@@ -21,11 +23,14 @@ object YaleemNotifier {
     const val CHANNEL_CONTROL = "yaleem_control"
     const val CHANNEL_INBOUND = "yaleem_inbound"
     const val CHANNEL_LISTENING = "yaleem_listening"
+    const val CHANNEL_ALERT = "yaleem_alert"
 
     const val ID_WAKE = 1001
     const val ID_REPLY = 1002
     const val ID_RESULT = 1003
     const val ID_LISTENING = 1004
+    const val ID_PLAN = 1005
+    const val ID_ALERT = 1006
 
     const val KEY_REPLY_TEXT = "yaleem_reply_text"
     const val ACTION_REPLY = "com.yaleem.ai.action.REMOTE_REPLY"
@@ -55,22 +60,31 @@ object YaleemNotifier {
             description = "Ongoing notification while the microphone is open."
             setShowBadge(false)
         }
+        val alert = NotificationChannel(
+            CHANNEL_ALERT,
+            "Yaleem alerts",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "High-priority alerts, such as more than 5 unread direct messages."
+        }
         nm.createNotificationChannel(control)
         nm.createNotificationChannel(inbound)
         nm.createNotificationChannel(listening)
+        nm.createNotificationChannel(alert)
     }
 
     /** The post-reboot card: "Tap to wake Yaleem's ears". */
     fun postWakePrompt(context: Context) {
         ensureChannels(context)
-        val open = Intent(context, MainActivity::class.java).apply {
+        // The tap goes straight to the microphone service — no app window opens.
+        val wake = Intent(context, WakeWordService::class.java).apply {
+            action = WakeWordService.ACTION_START
             putExtra(EXTRA_START_WAKE, true)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        val pending = PendingIntent.getActivity(
+        val pending = PendingIntent.getForegroundService(
             context,
             ID_WAKE,
-            open,
+            wake,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_CONTROL)
@@ -157,6 +171,89 @@ object YaleemNotifier {
             .setContentIntent(pending)
             .build()
         notify(context, ID_RESULT, notification)
+    }
+
+    /**
+     * The proactive check-in: "Boss, have you covered [topic] yet?" with two buttons.
+     * Yes arms QUIZ_MODE (PlanCheckReceiver → QuizMode.markPending); Not yet pushes the
+     * next check-in a day out.
+     */
+    fun postPlanCheck(context: Context, planId: Long, topic: String) {
+        ensureChannels(context)
+        val yes = planAction(context, PlanCheckReceiver.ACTION_YES, planId, topic, ID_PLAN + 1)
+        val notYet = planAction(context, PlanCheckReceiver.ACTION_NOT_YET, planId, topic, ID_PLAN + 2)
+        val notification = NotificationCompat.Builder(context, CHANNEL_CONTROL)
+            .setSmallIcon(R.drawable.ic_stat_yaleem)
+            .setContentTitle("Yaleem check-in")
+            .setContentText("Boss, have you covered \"$topic\" yet?")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("Boss, have you covered \"$topic\" yet? Say Yes and I'll quiz you on it.")
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .addAction(0, "Yes", yes)
+            .addAction(0, "Not yet", notYet)
+            .build()
+        notify(context, ID_PLAN, notification)
+    }
+
+    private fun planAction(
+        context: Context,
+        action: String,
+        planId: Long,
+        topic: String,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(context, PlanCheckReceiver::class.java).apply {
+            this.action = action
+            putExtra(PlanCheckReceiver.EXTRA_ID, planId)
+            putExtra(PlanCheckReceiver.EXTRA_TOPIC, topic)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /**
+     * The >5 unread DM alert: a call-style notification, so it rings through Do Not Disturb
+     * the way an incoming call would instead of waiting quietly in the shade.
+     */
+    fun postUnreadAlert(context: Context, app: String, count: Int, preview: String) {
+        ensureChannels(context)
+        val open = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            ID_ALERT,
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val fullScreen = PendingIntent.getActivity(
+            context,
+            ID_ALERT + 1,
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ALERT)
+            .setSmallIcon(R.drawable.ic_stat_yaleem)
+            .setContentTitle("$count unread on $app")
+            .setContentText(preview.ifBlank { "More than 5 unreplied messages — open Yaleem to catch up." })
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("$count unread messages on $app.\n${preview.ifBlank { "Tap to open Yaleem." }}")
+            )
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setFullScreenIntent(fullScreen, true)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        notify(context, ID_ALERT, notification)
     }
 
     fun listeningNotification(context: Context, text: String): android.app.Notification {

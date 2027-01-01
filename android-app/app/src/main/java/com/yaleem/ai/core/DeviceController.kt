@@ -14,6 +14,7 @@ import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.view.KeyEvent
 import com.yaleem.ai.data.MemoryDb
+import com.yaleem.ai.data.SettingsStore
 import com.yaleem.ai.service.YaleemAccessibilityService
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
@@ -365,6 +366,36 @@ class DeviceController(private val context: Context) {
         val service = YaleemAccessibilityService.instance
             ?: return "Accessibility is off. Enable Yaleem in Settings → Accessibility, then try again."
         return service.performUiAction(action.trim().lowercase())
+    }
+
+    /**
+     * /vision <question> — capture the screen, then ask Gemini about it.
+     *
+     * The capture itself refuses a blocked app (banking, wallet, crypto, password managers)
+     * before a pixel is taken, so the refusal message comes from the accessibility service
+     * and nothing is uploaded.
+     */
+    suspend fun visionScreen(question: String): String {
+        val service = YaleemAccessibilityService.instance
+            ?: return "Accessibility is off. Enable Yaleem in Settings → Accessibility to use screen vision."
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return "Screen capture through accessibility needs Android 11 or newer."
+        }
+
+        val shot = suspendCancellableCoroutine<Result<YaleemAccessibilityService.SavedScreenshot>> { cont ->
+            service.captureScreenshot { result -> if (cont.isActive) cont.resume(result) }
+        }
+
+        val saved = shot.getOrElse { error ->
+            return "Screen vision refused: ${error.message ?: error::class.java.simpleName}"
+        }
+
+        val bytes = runCatching {
+            context.contentResolver.openInputStream(Uri.parse(saved.uri))?.use { it.readBytes() }
+        }.getOrNull()
+        if (bytes == null || bytes.isEmpty()) return "Screen vision failed: could not read the captured PNG."
+
+        return VisionClient.describe(SettingsStore(context), question, bytes)
     }
 
     suspend fun screenshot(): String {

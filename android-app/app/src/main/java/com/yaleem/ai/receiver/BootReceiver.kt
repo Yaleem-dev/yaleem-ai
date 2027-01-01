@@ -3,6 +3,7 @@ package com.yaleem.ai.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.yaleem.ai.core.PlanStore
 import com.yaleem.ai.core.Reminders
 import com.yaleem.ai.core.YaleemNotifier
 
@@ -26,6 +27,8 @@ class BootReceiver : BroadcastReceiver() {
 
         val app = context.applicationContext
         runCatching { Reminders.rearmAll(app) }
+        // Plan check-ins are AlarmManager entries too — they do not survive a reboot.
+        runCatching { PlanStore.rearmAll(app) }
         YaleemNotifier.postWakePrompt(app)
     }
 }
