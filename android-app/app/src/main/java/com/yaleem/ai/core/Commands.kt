@@ -19,7 +19,7 @@ object Commands {
     val VOLUME = CommandSpec("volume", requiresNetwork = false, usage = "/volume up · down · mute · <0-100>")
     val BATTERY = CommandSpec("battery", requiresNetwork = false, usage = "/battery")
     val OPEN = CommandSpec("open", requiresNetwork = false, usage = "/open <app name>")
-    val TIMER = CommandSpec("timer", requiresNetwork = false, usage = "/timer <minutes> <label>")
+    val TIMER = CommandSpec("timer", requiresNetwork = false, usage = "/timer 20 · 5m · 30s [label]")
     val ALARM = CommandSpec("alarm", requiresNetwork = false, usage = "/alarm HH:MM <label>")
     val NOTE = CommandSpec("note", requiresNetwork = false, usage = "/note <text>")
     val NOTES = CommandSpec("notes", requiresNetwork = false, usage = "/notes [query]")

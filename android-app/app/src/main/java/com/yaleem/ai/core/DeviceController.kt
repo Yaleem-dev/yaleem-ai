@@ -126,15 +126,59 @@ class DeviceController(private val context: Context) {
 
     // ----------------------------------------------------------- timers & alarms
 
-    fun setTimer(minutesArg: String, label: String): String {
-        val minutes = minutesArg.trim().toIntOrNull()
-            ?: return "How many minutes? /timer 25 deep work"
-        if (minutes <= 0) return "The timer has to be at least one minute."
-        val at = System.currentTimeMillis() + minutes * 60_000L
-        val title = label.trim().ifEmpty { "Timer" }
-        val id = db.addReminder(at, title, "Timer finished")
-        Reminders.arm(context, id, at, title, "Timer finished")
-        return "Timer set for $minutes min" + if (label.isBlank()) "" else " — $title"
+    /**
+     * /timer 20 · /timer 5m · /timer 30s — hands the duration to the phone's own Clock
+     * app through AlarmClock.ACTION_SET_TIMER. AlarmClock.EXTRA_LENGTH is in *seconds*,
+     * so a bare number is read as minutes (the /timer 20 habit) and converted here.
+     * EXTRA_SKIP_UI is false, so Clock shows the running timer for the user to confirm.
+     * Success is reported only if startActivity returned; every failure is returned
+     * verbatim instead of falling through as an empty reply.
+     */
+    fun setTimer(durationArg: String, label: String): String {
+        val rawArg = durationArg.trim()
+        if (rawArg.isEmpty()) {
+            return "How long? /timer 20 (minutes), /timer 5m or /timer 30s."
+        }
+
+        val seconds = parseDurationSeconds(rawArg)
+            ?: return "\"$rawArg\" isn't a duration I understand. Try /timer 20 (minutes), /timer 5m or /timer 30s."
+        if (seconds <= 0) return "The timer has to be at least one second."
+
+        val title = label.trim().ifEmpty { "Yaleem timer" }
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, title)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        return try {
+            context.startActivity(intent)
+            "Timer for ${describeDuration(seconds)} handed to Clock — $title. Confirm it there."
+        } catch (e: ActivityNotFoundException) {
+            "No Clock app answered AlarmClock.ACTION_SET_TIMER: ${e.message}"
+        } catch (e: SecurityException) {
+            "The system refused to open the Clock app: ${e.message}"
+        } catch (e: Exception) {
+            "Could not open the Clock app: ${e.message ?: e::class.java.simpleName}"
+        }
+    }
+
+    /** "30s" / "5m" / "2h" / "20" (minutes) → seconds, or null when unparseable. */
+    private fun parseDurationSeconds(raw: String): Int? {
+        val match = Regex("^(\\d+)([smh]?)$").find(raw.trim().lowercase()) ?: return null
+        val amount = match.groupValues[1].toIntOrNull() ?: return null
+        return when (match.groupValues[2]) {
+            "s" -> amount
+            "h" -> amount * 3600
+            else -> amount * 60 // "m" and a bare number both mean minutes
+        }
+    }
+
+    private fun describeDuration(seconds: Int): String = when {
+        seconds % 3600 == 0 -> "${seconds / 3600}h"
+        seconds % 60 == 0 -> "${seconds / 60}m"
+        else -> "${seconds}s"
     }
 
     /**
