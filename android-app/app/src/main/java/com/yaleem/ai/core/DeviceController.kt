@@ -1,14 +1,18 @@
 package com.yaleem.ai.core
 
+import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
+import android.provider.MediaStore
+import android.view.KeyEvent
 import com.yaleem.ai.data.MemoryDb
 import com.yaleem.ai.service.YaleemAccessibilityService
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -218,6 +222,86 @@ class DeviceController(private val context: Context) {
         }
     }
 
+    // ------------------------------------------------------------------ music
+
+    /**
+     * "play <song>" / "switch song to <query>".
+     *
+     * Three attempts, in order, each of which really happens on this phone:
+     *  1. Spotify's search deep link, if the package is installed;
+     *  2. the platform's play-from-search intent, which any assistant/media app may claim;
+     *  3. a media PLAY key event to whatever session owns the audio right now.
+     *
+     * The reply always says which one worked (or that none could) — it never claims a
+     * song is playing when nothing was started.
+     */
+    fun playSong(query: String): String {
+        val song = query.trim()
+        if (song.isEmpty()) return "What should I play?"
+        val pm = context.packageManager
+
+        // 1. Spotify search deep link.
+        val spotifyInstalled = runCatching { pm.getPackageInfo(SPOTIFY_PACKAGE, 0) }.isSuccess
+        if (spotifyInstalled) {
+            val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(song)}")).apply {
+                setPackage(SPOTIFY_PACKAGE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (startSafely(deepLink)) {
+                return "Searched Spotify for \"$song\" — tap the track to play it."
+            }
+            val main = pm.getLaunchIntentForPackage(SPOTIFY_PACKAGE)
+            if (main != null) {
+                main.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (startSafely(main)) {
+                    return "Opened Spotify for \"$song\" — search it there (the deep link was refused)."
+                }
+            }
+        }
+
+        // 2. Platform play-from-search — any installed media app may handle it.
+        val playFromSearch = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+            putExtra(SearchManager.QUERY, song)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (startSafely(playFromSearch)) {
+            return "Asked the default music app to play \"$song\"."
+        }
+
+        // 3. Media button: play/pause on whatever session owns the audio right now.
+        val keysSent = sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+        return if (keysSent) {
+            "No Spotify or search handler on this phone. I sent PLAY to the current media session instead, " +
+                "so the last track will resume — I can't pick \"$song\" by name without Spotify."
+        } else {
+            "I couldn't play \"$song\": Spotify isn't installed, no app answered the search intent, " +
+                "and the media key was refused. Install Spotify or start a player manually."
+        }
+    }
+
+    private fun startSafely(intent: Intent): Boolean = try {
+        context.startActivity(intent)
+        true
+    } catch (e: ActivityNotFoundException) {
+        false
+    } catch (e: SecurityException) {
+        false
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun sendMediaKey(keyCode: Int): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return try {
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     // ------------------------------------------------------ accessibility actions
 
     fun uiAction(action: String): String {
@@ -248,6 +332,8 @@ class DeviceController(private val context: Context) {
     }
 
     companion object {
+        private const val SPOTIFY_PACKAGE = "com.spotify.music"
+
         @Volatile
         private var torchOn: Boolean = false
     }

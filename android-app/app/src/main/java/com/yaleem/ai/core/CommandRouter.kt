@@ -28,6 +28,9 @@ class CommandRouter(private val context: Context) {
     private val settings = SettingsStore(context)
     private val device = DeviceController(context)
 
+    /** Only the muted flag is ever read from here; the UI owns the TTS engine. */
+    private val voice = VoiceController(context)
+
     fun requiresNetwork(input: String): Boolean {
         val parsed = parse(input) ?: return false
         return parsed.spec.requiresNetwork
@@ -36,6 +39,40 @@ class CommandRouter(private val context: Context) {
     suspend fun execute(input: String): RouteOutcome {
         val raw = input.trim()
         if (raw.isEmpty()) return RouteOutcome("Say something.", RouteKind.ERROR)
+
+        // Voice on/off first: "don't talk" must never reach a model to be interpreted.
+        if (VoiceController.isMutePhrase(raw)) {
+            voice.muted = true
+            db.addTurn("user", raw)
+            db.addTurn("assistant", "Going quiet.")
+            return RouteOutcome(
+                "Going quiet — I'll stop reading replies aloud. Say \"talk again\" to turn the voice back on.",
+                RouteKind.INSTANT
+            )
+        }
+        if (VoiceController.isUnmutePhrase(raw)) {
+            voice.muted = false
+            db.addTurn("user", raw)
+            db.addTurn("assistant", "Talking again.")
+            return RouteOutcome("Voice is back on.", RouteKind.INSTANT)
+        }
+
+        // Plain English that maps to a real action runs on the phone BEFORE any model call,
+        // so the reply is the actual result ("No installed app matches \"X\"") rather than
+        // a model inventing "Opening X."
+        val looksLikeCommand = raw.startsWith("/") || raw.startsWith(".yaleem ", ignoreCase = true)
+        if (!looksLikeCommand) {
+            val action = try {
+                NaturalActions.run(raw, device, context)
+            } catch (e: Exception) {
+                "Action failed: ${e.message ?: e::class.java.simpleName}"
+            }
+            if (action != null) {
+                db.addTurn("user", raw)
+                db.addTurn("assistant", action)
+                return RouteOutcome(action, RouteKind.INSTANT)
+            }
+        }
 
         val parsed = parse(raw) ?: return RouteOutcome(
             "I don't know that command. Type /help for the list.",

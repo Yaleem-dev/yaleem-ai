@@ -52,6 +52,11 @@ import com.yaleem.ai.ui.theme.TextMuted
 import com.yaleem.ai.ui.theme.TextPrimary
 import com.yaleem.ai.ui.theme.WarnAmber
 import com.yaleem.ai.ui.theme.YaleemGold
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -237,21 +242,34 @@ private fun ChatTab(vm: YaleemViewModel) {
                 shape = RoundedCornerShape(12.dp)
             )
             Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = {
-                    vm.send(input)
-                    input = ""
-                },
-                enabled = input.isNotBlank() && !vm.busy,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = YaleemGold,
-                    contentColor = MidnightNavyDeep,
-                    disabledContainerColor = SurfaceNavyHigh,
-                    disabledContentColor = TextMuted
-                ),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text("Send", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            if (vm.busy) {
+                Button(
+                    onClick = { vm.stop() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WarnAmber,
+                        contentColor = MidnightNavyDeep
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Stop", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+            } else {
+                Button(
+                    onClick = {
+                        vm.send(input)
+                        input = ""
+                    },
+                    enabled = input.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = YaleemGold,
+                        contentColor = MidnightNavyDeep,
+                        disabledContainerColor = SurfaceNavyHigh,
+                        disabledContentColor = TextMuted
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Send", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
             }
         }
     }
@@ -397,9 +415,14 @@ private fun stamp(millis: Long): String =
 @Composable
 private fun KeysTab(vm: YaleemViewModel) {
     val scroll = rememberScrollState()
+    val context = LocalContext.current
     var gemini by remember { mutableStateOf(vm.geminiKey) }
     var groq by remember { mutableStateOf(vm.groqKey) }
     var hub by remember { mutableStateOf(vm.hubUrl) }
+
+    val micPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> if (granted) vm.toggleVoiceListener(context) }
 
     Column(
         modifier = Modifier
@@ -453,6 +476,64 @@ private fun KeysTab(vm: YaleemViewModel) {
         ) {
             Text("Save keys", fontWeight = FontWeight.SemiBold)
         }
+
+        Spacer(Modifier.height(24.dp))
+        SectionHeader("Voice", "Reads replies aloud, and listens for \"Yaleem <command>\" when you switch it on")
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (vm.voiceMuted) "Voice: muted" else "Voice: speaking",
+                color = TextPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { vm.toggleVoiceMuted() }) {
+                Text(
+                    if (vm.voiceMuted) "Talk again" else "Mute",
+                    color = YaleemGold,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (vm.voiceListening) "Listener: on" else "Listener: off",
+                color = TextPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (vm.voiceListening || granted) {
+                    vm.toggleVoiceListener(context)
+                } else {
+                    micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }) {
+                Text(
+                    if (vm.voiceListening) "Stop listener" else "Start listener",
+                    color = YaleemGold,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        Text(
+            text = "Off by default. When on, the microphone stays open in a foreground service — say \"Yaleem set a timer for 10 minutes\". The notification has a Stop button.",
+            color = TextMuted,
+            fontSize = 11.sp,
+            lineHeight = 15.sp
+        )
 
         Spacer(Modifier.height(24.dp))
         SectionHeader("Memory", "One tap clears chat turns, notes, plans and captured notifications")

@@ -5,40 +5,50 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
+import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import com.yaleem.ai.core.WakeWordDetector
+import com.yaleem.ai.core.CommandRouter
+import com.yaleem.ai.core.VoiceController
 import com.yaleem.ai.core.YaleemNotifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
- * The ears. A typed foreground service that holds AudioRecord open and feeds 16kHz mono
- * buffers to [WakeWordDetector]. The stock detector ships without an acoustic model, so
- * this build proves the pipeline (permission → mic → buffers → energy gate) and leaves
- * the model swap to one function.
+ * The ears, opt-in. A foreground service that keeps Android's own SpeechRecognizer
+ * listening and looks for the wake phrase "Yaleem <command>" — then routes the command
+ * through exactly the same [CommandRouter] the chat box uses, so "Yaleem set a timer for
+ * 10 minutes" does what typing it would.
  *
- * It is never started automatically: the BOOT_COMPLETED receiver posts a notification
- * ("Tap to wake Yaleem's ears") and the user decides.
+ * SpeechRecognizer (not a bundled wake-word model) is deliberate: it is on-device, needs
+ * no extra dependency, and the pipeline is real. It is never started automatically — the
+ * switch in the Keys tab starts it, the notification's Stop ends it, and the service
+ * refuses to run without RECORD_AUDIO.
  */
 class WakeWordService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var listeningJob: Job? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val main = Handler(Looper.getMainLooper())
+
+    private var recognizer: SpeechRecognizer? = null
+    private var voice: VoiceController? = null
 
     @Volatile
-    private var speechSeen: Boolean = false
+    private var busyWithCommand: Boolean = false
+
+    @Volatile
+    private var running: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -55,85 +65,129 @@ class WakeWordService : Service() {
 
         startForeground(
             YaleemNotifier.ID_LISTENING,
-            YaleemNotifier.listeningNotification(this, "Opening the microphone…")
+            YaleemNotifier.listeningNotification(this, "Say \"Yaleem <command>\"…")
         )
 
-        if (listeningJob?.isActive != true) {
-            listeningJob = scope.launch { listen() }
-        }
-        return START_STICKY
-    }
-
-    override fun onDestroy() {
-        listeningJob = null
-        scope.cancel()
-        super.onDestroy()
-    }
-
-    // ------------------------------------------------------------------ the loop
-
-    private suspend fun listen() {
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!granted) {
+        if (!hasMicPermission()) {
             YaleemNotifier.postResult(
                 this,
                 "Microphone permission is off — grant it in Yaleem to wake me by voice."
             )
             stopSelf()
-            return
+            return START_NOT_STICKY
         }
 
-        val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL, ENCODING)
-        if (minBuffer <= 0) {
-            YaleemNotifier.postResult(this, "This device refused a recording buffer.")
+        running = true
+        isRunning = true
+        startListening()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        isRunning = false
+        main.removeCallbacksAndMessages(null)
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+        runCatching { voice?.shutdown() }
+        voice = null
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    // --------------------------------------------------------------- recognizer
+
+    private fun startListening() {
+        if (recognizer != null || !running) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            YaleemNotifier.postResult(this, "This phone has no speech recognition service installed.")
             stopSelf()
             return
         }
 
-        val audioRecord = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                SAMPLE_RATE,
-                CHANNEL,
-                ENCODING,
-                minBuffer * 2
-            )
-        }.getOrNull()
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this).also {
+            it.setRecognitionListener(recognitionListener)
+        }
+        speakQuietly("Listening for Yaleem")
+        listenOnce()
+    }
 
-        if (audioRecord == null || audioRecord.state != AudioRecord.STATE_INITIALIZED) {
-            audioRecord?.release()
-            YaleemNotifier.postResult(this, "Could not open the microphone — another app may be using it.")
-            stopSelf()
-            return
+    private fun listenOnce() {
+        if (!running) return
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+        }
+        runCatching { recognizer?.startListening(intent) }
+            .onFailure { Log.w(TAG, "startListening failed", it) }
+    }
+
+    private fun listenAgain(delayMs: Long = 600L) {
+        if (!running) return
+        main.postDelayed({ listenOnce() }, delayMs)
+    }
+
+    private val recognitionListener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) = updateNotification("Listening…")
+        override fun onBeginningOfSpeech() = Unit
+        override fun onRmsChanged(rmsdB: Float) = Unit
+        override fun onBufferReceived(buffer: ByteArray?) = Unit
+        override fun onEndOfSpeech() = Unit
+
+        override fun onError(error: Int) {
+            // ERROR_NO_MATCH / SPEECH_TIMEOUT are the common "nothing said" cases — just
+            // listen again. Only a hard error costs us the wait.
+            listenAgain(ERROR_DELAY_MS)
         }
 
-        try {
-            audioRecord.startRecording()
-            updateNotification("Listening for your wake word…")
+        override fun onResults(results: Bundle?) {
+            val candidates = results
+                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                .orEmpty()
 
-            val buffer = ShortArray(BUFFER_SAMPLES)
-            while (scope.isActive && audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                val read = audioRecord.read(buffer, 0, buffer.size)
-                if (read > 0) {
-                    if (WakeWordDetector.isSpeech(buffer.copyOf(read)) && !speechSeen) {
-                        speechSeen = true
-                        updateNotification("Someone is talking — wake word model is not bundled yet.")
-                    }
-                    if (WakeWordDetector.detect(buffer.copyOf(read))) {
-                        updateNotification("Heard you.")
-                        speechSeen = false
-                    }
-                }
-                // 20ms of audio per pass — yield so the coroutine scheduler can cancel us.
-                delay(LOOP_DELAY_MS)
+            val command = candidates.firstNotNullOfOrNull { extractCommand(it) }
+            if (command == null) {
+                listenAgain()
+                return
             }
-        } catch (e: SecurityException) {
-            Log.w(TAG, "mic permission revoked mid-stream", e)
-            YaleemNotifier.postResult(this, "Microphone access was revoked — listening stopped.")
-        } finally {
-            runCatching { audioRecord.stop() }
-            audioRecord.release()
+            handleCommand(command)
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) = Unit
+        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+    }
+
+    // ------------------------------------------------------------------ routing
+
+    private fun handleCommand(command: String) {
+        if (busyWithCommand) return
+        busyWithCommand = true
+
+        // Stop listening while we think, so the reply isn't fed back into the mic.
+        runCatching { recognizer?.stopListening() }
+        updateNotification("Heard: $command")
+
+        scope.launch(Dispatchers.IO) {
+            val outcome = try {
+                CommandRouter(applicationContext).execute(command)
+            } catch (e: Exception) {
+                null
+            }
+            val reply = outcome?.text ?: "I couldn't run that."
+            YaleemNotifier.postResult(applicationContext, reply)
+            val speaker = voice
+            if (speaker != null && !speaker.muted) speaker.speak(reply)
+            busyWithCommand = false
+            updateNotification("Say \"Yaleem <command>\"…")
+            listenAgain(REPLY_DELAY_MS)
+        }
+    }
+
+    private fun speakQuietly(@Suppress("UNUSED_PARAMETER") text: String) {
+        if (voice == null) {
+            voice = VoiceController(applicationContext).also { it.start() }
         }
     }
 
@@ -144,15 +198,39 @@ class WakeWordService : Service() {
         }
     }
 
+    private fun hasMicPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
     companion object {
         private const val TAG = "YaleemWake"
-        private const val SAMPLE_RATE = 16_000
-        private const val CHANNEL = AudioFormat.CHANNEL_IN_MONO
-        private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
-        private const val BUFFER_SAMPLES = 1_600 // 100ms at 16kHz
-        private const val LOOP_DELAY_MS = 20L
+        private const val ERROR_DELAY_MS = 900L
+        private const val REPLY_DELAY_MS = 1_400L
 
         const val ACTION_STOP = "com.yaleem.ai.action.STOP_WAKE"
+
+        /** Wake phrases, longest first so "hey yaleem" wins over "yaleem". */
+        private val WAKE_PREFIXES = listOf(
+            "hey yaleem,", "hey yaleem", "hi yaleem,", "hi yaleem",
+            "ok yaleem", "okay yaleem", "yaleem,", "yaleem"
+        )
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        /** "Yaleem set a timer for 10 minutes" → "set a timer for 10 minutes"; otherwise null. */
+        fun extractCommand(transcript: String): String? {
+            val lower = transcript.trim().lowercase(Locale.US)
+            for (prefix in WAKE_PREFIXES) {
+                if (lower.startsWith(prefix)) {
+                    val rest = transcript.trim().substring(prefix.length).trim()
+                        .trim(',', '.', '!', '?')
+                    return rest.ifBlank { null }
+                }
+            }
+            return null
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, WakeWordService::class.java)
