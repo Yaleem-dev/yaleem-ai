@@ -115,7 +115,7 @@ class VoiceController(private val context: Context) {
     }
 
     /** True while the engine is actually making noise (used to decide on barge-in). */
-    fun isSpeaking(): Boolean = runCatching { tts?.isSpeaking }.getOrDefault(false)
+    fun isSpeaking(): Boolean = runCatching { tts?.isSpeaking == true }.getOrDefault(false)
 
     fun shutdown() {
         queued = null
