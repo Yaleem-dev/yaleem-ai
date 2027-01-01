@@ -11,7 +11,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yaleem.ai.core.AiClient
 import com.yaleem.ai.core.CommandRouter
+import com.yaleem.ai.core.MobileData
 import com.yaleem.ai.core.Network
+import com.yaleem.ai.core.QuizMode
 import com.yaleem.ai.core.RouteKind
 import com.yaleem.ai.core.VoiceController
 import com.yaleem.ai.data.Inbound
@@ -22,8 +24,10 @@ import com.yaleem.ai.data.SettingsStore
 import com.yaleem.ai.data.Turn
 import com.yaleem.ai.service.WakeWordService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 data class ChatMessage(
@@ -82,8 +86,17 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
     var voicePreset by mutableStateOf(VoiceController.PRESET_ROBOT)
         private set
 
+    /** True while the data prompt is running and a task is parked behind it. */
+    var dataPromptBusy by mutableStateOf(false)
+        private set
+
     private var nextId = 1L
     private val unregisterNetwork: () -> Unit
+
+    /** Clears a parked task if the user does nothing — the 15s timeout in the blueprint. */
+    private val parkTimeout = Runnable {
+        if (!dataPromptBusy) pendingRetry = null
+    }
 
     init {
         voice.start()
@@ -105,6 +118,29 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
                     send(parked)
                 }
             }
+        }
+
+        // A check-in that was answered "Yes" while the app was closed: pick the quiz up now.
+        val pendingQuiz = QuizMode.pendingTopic(app)
+        if (pendingQuiz != null) {
+            QuizMode.clearPending(app)
+            startQuiz(pendingQuiz)
+        }
+    }
+
+    private fun startQuiz(topic: String) {
+        viewModelScope.launch {
+            busy = true
+            val text = try {
+                QuizMode.start(getApplication(), settingsStore, topic)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                "Quiz mode couldn't start: ${e.message ?: e::class.java.simpleName}"
+            }
+            addYaleem(text, "quiz")
+            if (!voice.muted) voice.speak(text)
+            busy = false
         }
     }
 
@@ -147,6 +183,9 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
                 if (outcome.kind == RouteKind.NEEDS_NETWORK) {
                     // Re-check: the radio may have come back while the model was thinking.
                     online = Network.isOnline(getApplication())
+                    // The offer stands for 15s, then the parked task is dropped.
+                    main.removeCallbacks(parkTimeout)
+                    main.postDelayed(parkTimeout, PARK_TIMEOUT_MS)
                 }
                 // Read the reply aloud unless the user muted the voice.
                 voiceMuted = voice.muted
@@ -208,6 +247,46 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
         activeJob = null
     }
 
+    /** The "Cancel" button: drop the parked task and stop offering the data prompt. */
+    fun clearParked() {
+        main.removeCallbacks(parkTimeout)
+        pendingRetry = null
+    }
+
+    /**
+     * The "Turn on data" button: svc data enable first, the Quick Settings tile as the
+     * fallback, then the parked command runs by itself once a real connection is up. Every
+     * refusal is reported verbatim — nothing here claims data came on when it did not.
+     */
+    fun enableDataAndRetry() {
+        val parked = pendingRetry ?: return
+        if (dataPromptBusy) return
+        dataPromptBusy = true
+        main.removeCallbacks(parkTimeout)
+
+        viewModelScope.launch {
+            val outcome = try {
+                withContext(Dispatchers.IO) { MobileData.enable(getApplication()) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                MobileData.Outcome(false, e.message ?: e::class.java.simpleName)
+            }
+            dataPromptBusy = false
+            if (outcome.enabled) {
+                pendingRetry = null
+                online = true
+                addYaleem(outcome.message, "📶 data on")
+                send(parked)
+            } else {
+                val last = messages.lastOrNull()
+                if (last == null || last.text != outcome.message) {
+                    addYaleem(outcome.message, "!")
+                }
+            }
+        }
+    }
+
     /** Runs the command that was parked because the phone had no data. */
     fun retryParked() {
         val parked = pendingRetry ?: return
@@ -221,6 +300,10 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun addYaleem(text: String, badge: String) {
         messages = messages + ChatMessage(nextId++, ROLE_YALEEM, text, badge)
+    }
+
+    private companion object {
+        const val PARK_TIMEOUT_MS = 15_000L
     }
 
     // ------------------------------------------------------------------- voice

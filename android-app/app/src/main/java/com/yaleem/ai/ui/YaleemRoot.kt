@@ -214,13 +214,19 @@ private fun ChatTab(vm: YaleemViewModel) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Parked while offline",
+                    text = if (vm.dataPromptBusy) "Switching data on…" else "Parked — needs data",
                     color = WarnAmber,
                     fontSize = 13.sp,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = { vm.retryParked() }) {
-                    Text("Run now", color = YaleemGold, fontSize = 13.sp)
+                TextButton(
+                    onClick = { vm.enableDataAndRetry() },
+                    enabled = !vm.dataPromptBusy
+                ) {
+                    Text("Turn on data", color = YaleemGold, fontSize = 13.sp)
+                }
+                TextButton(onClick = { vm.clearParked() }) {
+                    Text("Cancel", color = TextMuted, fontSize = 13.sp)
                 }
             }
         }

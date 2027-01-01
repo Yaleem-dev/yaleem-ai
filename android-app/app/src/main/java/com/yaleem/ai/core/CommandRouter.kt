@@ -4,6 +4,8 @@ import android.content.Context
 import com.yaleem.ai.data.MemoryDb
 import com.yaleem.ai.data.SettingsStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class RouteKind { INSTANT, ANSWERED, NEEDS_NETWORK, ERROR }
 
@@ -58,6 +60,17 @@ class CommandRouter(private val context: Context) {
             return RouteOutcome("Voice is back on.", RouteKind.INSTANT)
         }
 
+        // A running quiz takes plain answers: no slash, no routing decision, no model call
+        // until the last answer is in and it is time to grade.
+        if (QuizMode.isActive(context) &&
+            !raw.startsWith("/") && !raw.startsWith(".yaleem ", ignoreCase = true)
+        ) {
+            db.addTurn("user", raw)
+            val graded = QuizMode.submit(context, settings, raw)
+            db.addTurn("assistant", graded)
+            return RouteOutcome(graded, RouteKind.ANSWERED)
+        }
+
         // Plain English that maps to a real action runs on the phone BEFORE any model call,
         // so the reply is the actual result ("No installed app matches \"X\"") rather than
         // a model inventing "Opening X."
@@ -87,7 +100,7 @@ class CommandRouter(private val context: Context) {
             db.addTurn("user", raw)
             db.addTurn("assistant", "[offline: /${spec.name} parked]")
             return RouteOutcome(
-                "I need a connection for /${spec.name}. Data is off — turn on mobile data and I'll run it right away.",
+                "Boss, you're offline — /${spec.name} needs data. Should I switch mobile data on?",
                 RouteKind.NEEDS_NETWORK,
                 retry = raw
             )
@@ -164,6 +177,9 @@ class CommandRouter(private val context: Context) {
                     if (id <= 0 || saved == null) {
                         "Could not save that plan."
                     } else {
+                        // Also register the plan with the proactive loop: plans.json gets
+                        // topic + deadline + status + last_checked and arms the check-in.
+                        runCatching { PlanStore.put(context, id, saved.title.ifBlank { text }) }
                         buildString {
                             append("Plan saved: ")
                             append(saved.title)
@@ -188,6 +204,35 @@ class CommandRouter(private val context: Context) {
             Commands.SCREEN.name -> device.screenshot()
             Commands.HELP.name -> helpText()
             Commands.HUB.name -> "The hub is a separate service — /ai is what this phone can send."
+            Commands.DATA.name -> {
+                val outcome = withContext(Dispatchers.IO) { MobileData.enable(context) }
+                if (outcome.enabled) outcome.message else "Couldn't turn data on: ${outcome.message}"
+            }
+            Commands.VISION.name -> device.visionScreen(args.trim())
+            Commands.NEWS.name -> {
+                val topic = args.trim()
+                val titles = try {
+                    withContext(Dispatchers.IO) { News.fetchTitles(topic.ifBlank { null }) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    null
+                }
+                if (titles == null) {
+                    "Couldn't reach Google News — check the connection and try /news again."
+                } else if (titles.isEmpty()) {
+                    "Google News sent no headlines" + if (topic.isBlank()) "." else " for \"$topic\"."
+                } else {
+                    val briefing = AiClient.ask(settings, newsPrompt(topic, titles))
+                    // No key, or a model failure, still leaves the headlines themselves useful.
+                    if (AiClient.isFailure(briefing)) {
+                        "Top headlines:\n" + titles.joinToString("\n") { "• $it" }
+                    } else {
+                        briefing
+                    }
+                }
+            }
+            Commands.QUIZ.name -> QuizMode.start(context, settings, args.trim())
             Commands.AI.name -> AiClient.ask(settings, buildContext(args.ifBlank { raw }))
             else -> "Unhandled command."
         }
@@ -216,6 +261,14 @@ class CommandRouter(private val context: Context) {
 
         // Anything else is natural language: route it to the model.
         return Parsed(Commands.AI, cleaned)
+    }
+
+    private fun newsPrompt(topic: String, titles: List<String>): String = buildString {
+        append("Summarise today's news")
+        if (topic.isNotBlank()) append(" about \"$topic\"")
+        append(" for a spoken briefing. Headlines:\n")
+        titles.forEach { append("- ").append(it).append("\n") }
+        append("Three sentences maximum, plain language, no URLs.")
     }
 
     private suspend fun buildContext(prompt: String): String {

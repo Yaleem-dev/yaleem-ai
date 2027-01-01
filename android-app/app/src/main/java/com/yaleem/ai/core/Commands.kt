@@ -15,6 +15,7 @@ data class CommandSpec(
 )
 
 object Commands {
+    // ---------------------------------------------------------------- on-device
     val FLASH = CommandSpec("flash", requiresNetwork = false, usage = "/flash")
     val VOLUME = CommandSpec("volume", requiresNetwork = false, usage = "/volume up · down · mute · <0-100>")
     val BATTERY = CommandSpec("battery", requiresNetwork = false, usage = "/battery")
@@ -25,15 +26,22 @@ object Commands {
     val NOTES = CommandSpec("notes", requiresNetwork = false, usage = "/notes [query]")
     val PLAN = CommandSpec("plan", requiresNetwork = false, usage = "/plan <text>  (also /plan add <text>)")
     val PLANS = CommandSpec("plans", requiresNetwork = false, usage = "/plans")
-    val UI = CommandSpec("ui", requiresNetwork = false, usage = "/ui home · back · recents · settings")
-    val SCREEN = CommandSpec("screen", requiresNetwork = false, usage = "/screen")
+    val UI = CommandSpec("ui", requiresNetwork = false, usage = "/ui home · back · recents · quick")
+    val SCREEN = CommandSpec("screen", requiresNetwork = false, usage = "/screen  (saved to Gallery, no upload)")
+    val DATA = CommandSpec("data", requiresNetwork = false, usage = "/data  (turn mobile data on)")
     val HELP = CommandSpec("help", requiresNetwork = false, usage = "/help")
+
+    // ------------------------------------------------------------ needs a socket
     val AI = CommandSpec("ai", requiresNetwork = true, usage = "/ai <prompt>")
     val HUB = CommandSpec("hub", requiresNetwork = true, usage = "/hub <text>")
+    val VISION = CommandSpec("vision", requiresNetwork = true, usage = "/vision <question about the screen>")
+    val NEWS = CommandSpec("news", requiresNetwork = true, usage = "/news [topic]")
+    val QUIZ = CommandSpec("quiz", requiresNetwork = true, usage = "/quiz <topic>")
 
     val ALL: List<CommandSpec> = listOf(
         FLASH, VOLUME, BATTERY, OPEN, TIMER, ALARM,
-        NOTE, NOTES, PLAN, PLANS, UI, SCREEN, HELP, AI, HUB
+        NOTE, NOTES, PLAN, PLANS, UI, SCREEN, DATA, HELP,
+        AI, HUB, VISION, NEWS, QUIZ
     )
 
     /** Words people actually type instead of the canonical command name. */
@@ -50,7 +58,15 @@ object Commands {
         "search" to "notes",
         "screenshot" to "screen",
         "ask" to "ai",
-        "gpt" to "ai"
+        "gpt" to "ai",
+        "look" to "vision",
+        "screenvision" to "vision",
+        "headlines" to "news",
+        "mobile" to "data",
+        "mobiledata" to "data",
+        "internet" to "data",
+        "testme" to "quiz",
+        "quizmode" to "quiz"
     )
 
     fun canonical(token: String): String = ALIASES[token] ?: token

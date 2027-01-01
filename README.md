@@ -83,3 +83,27 @@ cd hub && cp .env.example .env && npm install && npm start
 - The microphone is never opened on its own — the wake service starts only from the
   post-reboot notification the user taps.
 - `.env`, `auth_info/`, `*.db`, `*.sqlite`, keystores and build output are all git-ignored.
+
+
+## Phase 1 & 2 coverage
+
+Where each blueprint deliverable lives:
+
+| Blueprint item | Where |
+|---|---|
+| 0ms command router, `requiresNetwork` on every verb | `core/Commands.kt`, `core/CommandRouter.kt` |
+| Mobile data: `svc data enable` then Quick Settings tile | `core/MobileData.kt`, `service/YaleemAccessibilityService.kt` |
+| Offline verbs | `core/DeviceController.kt` |
+| Online verbs (/ai, /vision, /news, /quiz) | `core/AiClient.kt`, `core/VisionClient.kt`, `core/News.kt`, `core/QuizMode.kt` |
+| Wake word, boot quick-launch, ongoing badge | `service/WakeWordService.kt`, `receiver/BootReceiver.kt`, `core/YaleemNotifier.kt` |
+| SQLite + FTS5 -> fts4 -> LIKE memory | `data/MemoryDb.kt` |
+| Screen vision with banking blocklist | `service/YaleemAccessibilityService.kt` |
+| Notification hub, `.yaleem` shortcuts, >5 unread alert | `service/YaleemNotificationService.kt`, `core/Shortcut.kt` |
+| Privacy boundary (packages + OTP/card text) | `core/PrivacyBlocklist.kt` |
+| Proactive check-ins -> QUIZ_MODE | `core/PlanStore.kt`, `receiver/PlanCheckReceiver.kt`, `core/QuizMode.kt` |
+| Encrypted keys | `data/SettingsStore.kt` |
+| Optional hub | `hub/` |
+| Unit tests | `android-app/app/src/test/java/com/yaleem/ai/core/` |
+
+Device setup (battery optimisation, Autostart, lock in Recents) is in
+[docs/DEVICE_SETUP.md](docs/DEVICE_SETUP.md).

@@ -352,6 +352,7 @@ class WakeWordService : Service() {
         private const val ECHO_GUARD_MS = 600L
 
         const val ACTION_STOP = "com.yaleem.ai.action.STOP_WAKE"
+        const val ACTION_START = "com.yaleem.ai.action.START_WAKE"
         const val GREETING = "Yes boss, what would you like me to do?"
 
         /** Wake phrases, longest first so "hey yaleem" wins over "yaleem". */

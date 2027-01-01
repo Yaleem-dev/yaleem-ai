@@ -20,6 +20,9 @@
     <!-- /alarm hands the request to the phone's own Clock app -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
+    <!-- >5 unread DM alert uses a call-style full-screen intent (Android 14+ needs this) -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
@@ -111,6 +114,12 @@
 
         <receiver
             android:name=".receiver.ReminderReceiver"
+            android:exported="false" />
+
+        <!-- Proactive plan check-ins: fires the "have you covered X yet?" card,
+             and the Yes / Not yet buttons that arm QUIZ_MODE or reschedule -->
+        <receiver
+            android:name=".receiver.PlanCheckReceiver"
             android:exported="false" />
 
         <!-- RemoteInput replies: ".yaleem <prompt>" from the notification shade -->

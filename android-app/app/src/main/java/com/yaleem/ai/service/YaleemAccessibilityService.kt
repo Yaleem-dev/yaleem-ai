@@ -8,13 +8,20 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.RequiresApi
+import com.yaleem.ai.core.PrivacyBlocklist
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Gives Yaleem the global buttons: home, back, recents, the quick-settings shade
@@ -23,6 +30,8 @@ import java.io.FileOutputStream
  * Only the actions below are implemented — no window scraping, no text reading.
  */
 class YaleemAccessibilityService : AccessibilityService() {
+
+    private val main = Handler(Looper.getMainLooper())
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -73,6 +82,76 @@ class YaleemAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Method B for turning mobile data on: open Quick Settings, find the "Mobile data" tile
+     * by its label and tap it, then close the shade. Blocking — call it from a background
+     * thread; it posts the taps to the main looper and waits for the result.
+     *
+     * Returns true only when a tile was found and its click was accepted.
+     */
+    fun toggleMobileDataTile(): Boolean {
+        val latch = CountDownLatch(1)
+        val clicked = AtomicBoolean(false)
+
+        main.post {
+            try {
+                if (!performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)) {
+                    latch.countDown()
+                    return@post
+                }
+                main.postDelayed({
+                    try {
+                        val root = windows.firstOrNull()?.root ?: rootInActiveWindow
+                        val tile = findByLabel(root, DATA_TILE_LABELS, 0)
+                        clicked.set(tile != null && clickSelfOrParent(tile))
+                    } catch (e: Exception) {
+                        Log.w(TAG, "data tile lookup failed", e)
+                    } finally {
+                        // Close the shade whether or not the tap landed.
+                        main.postDelayed({ performGlobalAction(GLOBAL_ACTION_BACK) }, SHADE_CLOSE_DELAY_MS)
+                        latch.countDown()
+                    }
+                }, SHADE_OPEN_DELAY_MS)
+            } catch (e: Exception) {
+                Log.w(TAG, "quick settings failed", e)
+                latch.countDown()
+            }
+        }
+
+        runCatching { latch.await(SHADE_TIMEOUT_SEC, TimeUnit.SECONDS) }
+        return clicked.get()
+    }
+
+    /** Depth-first search for a node whose text or content description names the tile. */
+    private fun findByLabel(
+        node: AccessibilityNodeInfo?,
+        labels: List<String>,
+        depth: Int
+    ): AccessibilityNodeInfo? {
+        val current = node ?: return null
+        if (depth > MAX_TREE_DEPTH) return null
+        val haystack = (current.text?.toString().orEmpty() + " " +
+            current.contentDescription?.toString().orEmpty()).lowercase()
+        if (labels.any { label -> haystack.contains(label) }) return current
+        for (index in 0 until current.childCount) {
+            val found = findByLabel(current.getChild(index), labels, depth + 1)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    /** Tiles are often a label inside a clickable container — walk up a few parents. */
+    private fun clickSelfOrParent(node: AccessibilityNodeInfo?): Boolean {
+        var current = node
+        var hops = 0
+        while (current != null && hops <= MAX_CLICK_UP) {
+            if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            current = current.parent
+            hops++
+        }
+        return false
+    }
+
     /** Where a captured frame ended up — readable path plus the content URI. */
     data class SavedScreenshot(
         val path: String,
@@ -89,6 +168,18 @@ class YaleemAccessibilityService : AccessibilityService() {
     fun captureScreenshot(onResult: (Result<SavedScreenshot>) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             onResult(Result.failure(IllegalStateException("Screen capture needs Android 11+")))
+            return
+        }
+        // The one rule that outranks convenience: never capture a blocked app's screen.
+        val active = runCatching { rootInActiveWindow?.packageName?.toString().orEmpty() }.getOrDefault("")
+        if (PrivacyBlocklist.isBlockedPackage(active)) {
+            onResult(
+                Result.failure(
+                    SecurityException(
+                        "refused — $active is on Yaleem's banking/wallet blocklist, so the screen was not captured"
+                    )
+                )
+            )
             return
         }
         captureScreenshotR(onResult)
@@ -210,6 +301,17 @@ class YaleemAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: YaleemAccessibilityService? = null
             private set
+
+        /** What the Quick Settings tile is called on stock Android and common ROMs. */
+        private val DATA_TILE_LABELS = listOf(
+            "mobile data", "cellular data", "mobile network", "mobile data 2"
+        )
+
+        private const val MAX_TREE_DEPTH = 12
+        private const val MAX_CLICK_UP = 4
+        private const val SHADE_OPEN_DELAY_MS = 450L
+        private const val SHADE_CLOSE_DELAY_MS = 350L
+        private const val SHADE_TIMEOUT_SEC = 3L
 
         /** Convenience for the ViewModel: is the accessibility service bound right now? */
         fun isRunning(): Boolean = instance != null
