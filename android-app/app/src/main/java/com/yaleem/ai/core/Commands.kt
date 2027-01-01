@@ -29,18 +29,21 @@ object Commands {
     val UI = CommandSpec("ui", requiresNetwork = false, usage = "/ui home · back · recents · quick")
     val SCREEN = CommandSpec("screen", requiresNetwork = false, usage = "/screen  (saved to Gallery, no upload)")
     val DATA = CommandSpec("data", requiresNetwork = false, usage = "/data  (turn mobile data on)")
+    val CALENDAR = CommandSpec("calendar", requiresNetwork = false, usage = "/calendar  (today's events)")
+    val EVENT = CommandSpec("event", requiresNetwork = false, usage = "/event <title> <time>")
+    val RECORD = CommandSpec("record", requiresNetwork = false, usage = "/record  (record a voice note)")
     val HELP = CommandSpec("help", requiresNetwork = false, usage = "/help")
 
     // ------------------------------------------------------------ needs a socket
     val AI = CommandSpec("ai", requiresNetwork = true, usage = "/ai <prompt>")
-    val HUB = CommandSpec("hub", requiresNetwork = true, usage = "/hub <text>")
+    val HUB = CommandSpec("hub", requiresNetwork = true, usage = "/hub  (WhatsApp hub status)")
     val VISION = CommandSpec("vision", requiresNetwork = true, usage = "/vision <question about the screen>")
     val NEWS = CommandSpec("news", requiresNetwork = true, usage = "/news [topic]")
     val QUIZ = CommandSpec("quiz", requiresNetwork = true, usage = "/quiz <topic>")
 
     val ALL: List<CommandSpec> = listOf(
         FLASH, VOLUME, BATTERY, OPEN, TIMER, ALARM,
-        NOTE, NOTES, PLAN, PLANS, UI, SCREEN, DATA, HELP,
+        NOTE, NOTES, PLAN, PLANS, UI, SCREEN, DATA, CALENDAR, EVENT, RECORD, HELP,
         AI, HUB, VISION, NEWS, QUIZ
     )
 
@@ -66,7 +69,12 @@ object Commands {
         "mobiledata" to "data",
         "internet" to "data",
         "testme" to "quiz",
-        "quizmode" to "quiz"
+        "quizmode" to "quiz",
+        "agenda" to "calendar",
+        "schedule" to "calendar",
+        "events" to "calendar",
+        "voicenote" to "record",
+        "voicememo" to "record"
     )
 
     fun canonical(token: String): String = ALIASES[token] ?: token

@@ -11,18 +11,20 @@ import java.util.Locale
  * the user has muted it, and owns the mute state (persisted, so "don't talk" survives a
  * restart).
  *
+ * B1 — the STOP-INTENT is a different thing from "don't talk": a stop ("stop", "shut up",
+ * "wait", "keep quiet", "cancel", "silence") silences the engine for *this* reply and the
+ * service goes idle, while a mute ("don't talk") is permanent until "talk again".
+ * [speakForce] is the one path that can say a single word ("Okay.") while muted — that is the
+ * acknowledgement after a stop, and nothing follows it.
+ *
  * Two presets, persisted:
  *  - "robot" (default): a thick, clipped machine voice — pitch 0.68, rate 0.92, and a male
  *    English engine voice when the engine exposes one in `tts.voices`.
  *  - "default": the engine's own voice at pitch/rate 1.0.
  *
- * The mute/unmute phrases are matched on the whole message, not as a substring, so
- * "wait for the build" still goes to the router while a bare "wait" silences the voice.
- * A leading/trailing "Yaleem" is stripped first, so "wait yaleem" and "Yaleem, quiet" hit
- * the same list as "wait" and "quiet".
- *
- * [speak] queues one line while the engine is still booting instead of dropping it on the
- * floor — the first reply after a cold start used to be swallowed by the async init.
+ * Matching is on the whole utterance, never a substring, so "stop the timer" is still a
+ * command the router handles while a bare "stop" is a stop. [StopIntent] owns the phrase
+ * table; this class only owns the mute list.
  */
 class VoiceController(private val context: Context) {
 
@@ -42,12 +44,17 @@ class VoiceController(private val context: Context) {
         get() = prefs.getBoolean(KEY_MUTED, false)
         set(value) {
             prefs.edit().putBoolean(KEY_MUTED, value).apply()
+            mutedMirror = value
             if (value) {
                 stop()
                 // Whoever owns the live engine (ViewModel or the wake service) goes quiet too.
                 stopAll()
             }
         }
+
+    init {
+        mutedMirror = muted
+    }
 
     /** [PRESET_ROBOT] (thick male machine) or [PRESET_DEFAULT]. */
     var preset: String
@@ -77,7 +84,7 @@ class VoiceController(private val context: Context) {
             activeEngine = tts
             val pending = queued
             queued = null
-            if (pending != null) speak(pending)
+            if (pending != null) enqueue(pending)
         }
     }
 
@@ -89,6 +96,18 @@ class VoiceController(private val context: Context) {
 
     fun speak(text: String) {
         if (muted) return
+        enqueue(text)
+    }
+
+    /**
+     * B1: the one way to speak past the mute flag — the single acknowledgement word after a
+     * STOP-INTENT. It never re-prompts and nothing follows it.
+     */
+    fun speakForce(text: String) {
+        enqueue(text)
+    }
+
+    private fun enqueue(text: String) {
         val clean = sanitize(text)
         if (clean.isEmpty()) return
 
@@ -171,20 +190,21 @@ class VoiceController(private val context: Context) {
     }
 
     /** Strips the ⚡/🌐 badges, emoji and newlines so the voice reads like a sentence. */
-    private fun sanitize(text: String): String = text
-        .replace(Regex("[\\p{So}\\p{Cn}\\p{Sk}]"), " ")
-        .replace(Regex("\\s+"), " ")
-        .trim()
+    private fun sanitize(text: String): String = sanitizeStatic(text)
 
     companion object {
         private const val TAG = "YaleemVoice"
         private const val PREFS = "yaleem_voice"
         private const val KEY_MUTED = "muted"
         private const val KEY_PRESET = "preset"
+        private const val KEY_FOLLOWUP_MS = "followup_ms"
         private const val UTTERANCE_ID = "yaleem_reply"
 
         const val PRESET_ROBOT = "robot"
         const val PRESET_DEFAULT = "default"
+
+        /** B1: the single word spoken after a STOP-INTENT, then silence. */
+        const val ACK = "Okay."
 
         /** Thick and slightly slow — the "robot male" preset. */
         const val ROBOT_PITCH = 0.68f
@@ -207,42 +227,71 @@ class VoiceController(private val context: Context) {
         @Volatile
         private var activeEngine: TextToSpeech? = null
 
-        /** Cuts speech from anywhere — the router's mute phrase, wake-word barge-in. */
+        /** B3d — mirrors [muted] so a streamed sentence can be spoken from a companion call. */
+        @Volatile
+        private var mutedMirror: Boolean = false
+
+        /** Cuts speech from anywhere — the router's stop phrase, wake-word barge-in. */
         fun stopAll() {
             runCatching { activeEngine?.stop() }
         }
 
         fun labelFor(id: String): String = if (id == PRESET_DEFAULT) "Default" else "Robot Male"
 
+        /**
+         * Speaks one streamed sentence without cutting the previous one (QUEUE_ADD, not
+         * QUEUE_FLUSH). Returns true when something was actually queued, so the caller knows
+         * the reply is already being spoken and must not be spoken a second time.
+         */
+        fun speakStream(text: String): Boolean {
+            if (mutedMirror) return false
+            val engine = activeEngine ?: return false
+            val clean = sanitizeStatic(text)
+            if (clean.isEmpty()) return false
+            return runCatching {
+                engine.speak(clean, TextToSpeech.QUEUE_ADD, null, UTTERANCE_ID)
+                true
+            }.getOrDefault(false)
+        }
+
+        private fun sanitizeStatic(text: String): String = text
+            .replace(Regex("[\\p{So}\\p{Cn}\\p{Sk}]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        /** B2: how long the follow-up window stays open, stored on this phone. */
+        fun followUpMs(context: Context): Long {
+            val prefs = context.applicationContext
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val stored = prefs.getInt(KEY_FOLLOWUP_MS, FollowUpWindow.DEFAULT_SECONDS * 1000)
+            return FollowUpWindow.windowMs(stored / 1000)
+        }
+
+        fun setFollowUpSeconds(context: Context, seconds: Int) {
+            val clamped = seconds.coerceIn(FollowUpWindow.MIN_SECONDS, FollowUpWindow.MAX_SECONDS)
+            context.applicationContext
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_FOLLOWUP_MS, clamped * 1000)
+                .apply()
+        }
+
+        /** Permanent mute: "don't talk" / "be quiet now" stays muted until "talk again". */
         private val MUTE_PHRASES = setOf(
-            "don't talk", "dont talk", "do not talk", "wait", "keep quiet", "quiet",
-            "stop talking", "be quiet", "silence", "shut up", "shutup", "shush", "hush",
-            "hold on", "enough", "stop it", "don't speak", "dont speak", "mute",
-            "mute voice", "be quiet now"
+            "don't talk", "dont talk", "do not talk", "be quiet now", "stop talking",
+            "mute voice", "mute yourself", "don't speak", "dont speak", "hold on",
+            "enough", "stop it", "cut it out", "shush", "hush"
         )
 
         private val UNMUTE_PHRASES = setOf(
             "talk again", "unmute voice", "unmute", "unmute yourself", "you can talk",
             "you can talk now", "talk to me", "talk to me again", "speak again",
-            "voice on", "start talking", "speak"
+            "voice on", "start talking"
         )
 
-        /** "hey Yaleem, wait" → "wait" so one list covers every way the wake word is spoken. */
-        private val LEAD_WAKE = Regex("^(?:(?:hey|hi|ok|okay)\\s+)?yaleem[,\\s]+")
-        private val TRAIL_WAKE = Regex("\\s+yaleem$")
-        private val TRAILING_JUNK = Regex("[!.,?…\\s]+$")
+        fun isMutePhrase(text: String): Boolean = MUTE_PHRASES.contains(StopIntent.normalize(text))
 
-        private fun normalize(text: String): String = text.trim()
-            .lowercase(Locale.US)
-            .replace(LEAD_WAKE, "")
-            .replace(TRAILING_JUNK, "")
-            .replace(TRAIL_WAKE, "")
-            .replace(TRAILING_JUNK, "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-
-        fun isMutePhrase(text: String): Boolean = MUTE_PHRASES.contains(normalize(text))
-
-        fun isUnmutePhrase(text: String): Boolean = UNMUTE_PHRASES.contains(normalize(text))
+        fun isUnmutePhrase(text: String): Boolean =
+            UNMUTE_PHRASES.contains(StopIntent.normalize(text))
     }
 }

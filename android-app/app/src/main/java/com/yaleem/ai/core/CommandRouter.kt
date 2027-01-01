@@ -13,7 +13,11 @@ data class RouteOutcome(
     val text: String,
     val kind: RouteKind,
     /** The raw input, so the UI can replay it the moment data comes back on. */
-    val retry: String? = null
+    val retry: String? = null,
+    /** Say this one line even while muted — the "Okay." that follows a STOP-INTENT. */
+    val speakForce: Boolean = false,
+    /** The reply was already spoken sentence by sentence while it streamed. */
+    val streamed: Boolean = false
 )
 
 /**
@@ -34,6 +38,10 @@ class CommandRouter(private val context: Context) {
     /** Only the muted flag is ever read from here; the UI owns the TTS engine. */
     private val voice = VoiceController(context)
 
+    /** Set by [dispatch] when the answer was already spoken while streaming (B3d). */
+    @Volatile
+    private var lastStreamed: Boolean = false
+
     fun requiresNetwork(input: String): Boolean {
         val parsed = parse(input) ?: return false
         return parsed.spec.requiresNetwork
@@ -43,7 +51,35 @@ class CommandRouter(private val context: Context) {
         val raw = input.trim()
         if (raw.isEmpty()) return RouteOutcome("Say something.", RouteKind.ERROR)
 
-        // Voice on/off first: "don't talk" must never reach a model to be interpreted.
+        // B1 — hard STOP-INTENT, before anything else: cut the voice, clear the buffer, go
+        // quiet. No model call, no re-prompt, one spoken word of acknowledgement.
+        if (StopIntent.hardStop(raw)) {
+            VoiceController.stopAll()
+            voice.stop()
+            val quizWasActive = QuizMode.isActive(context)
+            if (quizWasActive) QuizMode.cancel(context)
+            db.addTurn("user", raw)
+            db.addTurn("assistant", VoiceController.ACK)
+            return RouteOutcome(
+                if (quizWasActive) "${VoiceController.ACK} Quiz ended." else VoiceController.ACK,
+                RouteKind.INSTANT,
+                speakForce = true
+            )
+        }
+        if (StopIntent.endsConversation(raw)) {
+            VoiceController.stopAll()
+            val quizWasActive = QuizMode.isActive(context)
+            if (quizWasActive) QuizMode.cancel(context)
+            db.addTurn("user", raw)
+            db.addTurn("assistant", "Okay.")
+            return RouteOutcome(
+                if (quizWasActive) "Okay. Quiz ended." else "Okay.",
+                RouteKind.INSTANT,
+                speakForce = true
+            )
+        }
+
+        // Voice on/off: "don't talk" mutes until "talk again" — a different ask from "stop".
         if (VoiceController.isMutePhrase(raw)) {
             voice.muted = true
             db.addTurn("user", raw)
@@ -109,9 +145,15 @@ class CommandRouter(private val context: Context) {
         db.addTurn("user", raw)
 
         return try {
+            lastStreamed = false
             val text = dispatch(parsed, raw)
             db.addTurn("assistant", text)
-            RouteOutcome(text, if (spec.requiresNetwork) RouteKind.ANSWERED else RouteKind.INSTANT)
+            if (spec.requiresNetwork) Latency.markOnce("llm_first_token")
+            RouteOutcome(
+                text,
+                if (spec.requiresNetwork) RouteKind.ANSWERED else RouteKind.INSTANT,
+                streamed = lastStreamed
+            )
         } catch (cancelled: CancellationException) {
             // Stop was pressed. CancellationException extends IllegalStateException, so a
             // bare catch(Exception) used to turn Stop into "That failed: StandaloneCoroutine
@@ -203,7 +245,24 @@ class CommandRouter(private val context: Context) {
             Commands.UI.name -> device.uiAction(args)
             Commands.SCREEN.name -> device.screenshot()
             Commands.HELP.name -> helpText()
-            Commands.HUB.name -> "The hub is a separate service — /ai is what this phone can send."
+            Commands.HUB.name -> withContext(Dispatchers.IO) { HubClient.status(settings.hubWebhookUrl) }
+            Commands.CALENDAR.name -> CalendarBridge.today(context)
+            Commands.EVENT.name -> {
+                val phrase = args.trim()
+                if (phrase.isEmpty()) {
+                    "What's the event? Try: /event Gym at 18:30"
+                } else {
+                    val result = CalendarBridge.addEventFromPhrase(context, phrase)
+                    if (result.startsWith("Event saved")) {
+                        // Stored in plans/SQLite as well, so memory can recall it.
+                        val id = db.addPlanText("Event: $phrase")
+                        if (id > 0) runCatching { PlanStore.put(context, id, "Event: $phrase") }
+                    }
+                    result
+                }
+            }
+            Commands.RECORD.name -> "Tap the mic button next to the chat box to record a voice note, " +
+                "then tap it again to stop and transcribe."
             Commands.DATA.name -> {
                 val outcome = withContext(Dispatchers.IO) { MobileData.enable(context) }
                 if (outcome.enabled) outcome.message else "Couldn't turn data on: ${outcome.message}"
@@ -233,7 +292,16 @@ class CommandRouter(private val context: Context) {
                 }
             }
             Commands.QUIZ.name -> QuizMode.start(context, settings, args.trim())
-            Commands.AI.name -> AiClient.ask(settings, buildContext(args.ifBlank { raw }))
+            Commands.AI.name -> {
+                val prompt = buildContext(args.ifBlank { raw })
+                // B3d — speak the first sentence while the rest is still generating.
+                var spokenAny = false
+                val full = StreamingAsk.askStreaming(settings, prompt) { sentence ->
+                    if (VoiceController.speakStream(sentence)) spokenAny = true
+                }
+                lastStreamed = spokenAny
+                full
+            }
             else -> "Unhandled command."
         }
     }
@@ -272,7 +340,7 @@ class CommandRouter(private val context: Context) {
     }
 
     private suspend fun buildContext(prompt: String): String {
-        val recent = db.recentTurns(6).filter { it.role == "assistant" || it.role == "user" }
+        val recent = db.recentTurns(12).filter { it.role == "assistant" || it.role == "user" }
         if (recent.isEmpty()) return prompt
         val history = recent.joinToString("\n") { "${it.role}: ${it.content.take(300)}" }
         return "Recent conversation (for context):\n$history\n\nUser: $prompt"

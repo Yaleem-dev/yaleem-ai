@@ -34,6 +34,16 @@ object NaturalActions {
         FLAGS
     )
 
+    private val ADD_EVENT = Regex(
+        "^(?:add|create|schedule|new)\\s+(?:an?\\s+)?event\\s+(.{2,60})$",
+        FLAGS
+    )
+
+    private val CALENDAR_TODAY = Regex(
+        "^(?:what(?:'s| is)?\\s+(?:on\\s+)?(?:my\\s+)?calendar(?:\\s+today)?|calendar\\s+today|(?:my\\s+)?agenda\\s+today|whats on my calendar today)$",
+        FLAGS
+    )
+
     private val OPEN = Regex(
         "^(?:open|launch|start|run)\\s+(.{2,60})$",
         FLAGS
@@ -61,6 +71,16 @@ object NaturalActions {
 
         if (SCREENSHOT.matches(lower)) {
             return device.screenshot()
+        }
+
+        // B8 — calendar, before any model is asked: "what's on my calendar today",
+        // "add event Gym at 18:30".
+        if (CALENDAR_TODAY.matches(lower)) {
+            return CalendarBridge.today(context)
+        }
+        ADD_EVENT.matchEntire(text)?.let { match ->
+            val phrase = match.groupValues[1].trim()
+            if (phrase.length >= 2) return CalendarBridge.addEventFromPhrase(context, phrase)
         }
 
         PLAY.matchEntire(text)?.let { match ->
