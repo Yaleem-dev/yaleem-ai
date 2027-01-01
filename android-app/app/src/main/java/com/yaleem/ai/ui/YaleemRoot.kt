@@ -172,6 +172,10 @@ private fun TabBar(tab: Tab, onSelect: (Tab) -> Unit) {
 private fun ChatTab(vm: YaleemViewModel) {
     val listState = rememberLazyListState()
     var input by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val micPermission = rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> if (granted) vm.toggleVoiceNote() }
 
     LaunchedEffect(vm.messages.size) {
         if (vm.messages.isNotEmpty()) {

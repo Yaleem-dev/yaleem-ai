@@ -21,7 +21,6 @@ import com.yaleem.ai.data.MemoryDb
 import com.yaleem.ai.data.Note
 import com.yaleem.ai.data.Plan
 import com.yaleem.ai.data.Turn
-import com.yaleem.ai.data.Turn
 import com.yaleem.ai.service.WakeWordService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +29,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import android.app.Application
+import com.yaleem.ai.core.MobileData
+import com.yaleem.ai.core.VoiceNotes
+import com.yaleem.ai.data.SettingsStore
 
 data class ChatMessage(
     val id: Long,

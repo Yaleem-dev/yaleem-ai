@@ -33,7 +33,7 @@ import java.util.Locale
 /** What the microphone is doing right now — surfaced in the Keys tab (B2). */
 enum class ListenState(val label: String) {
     IDLE("idle"),
-    LISTENING_WAKE("listening for \\"Yaleem\\""),
+    LISTENING_WAKE("listening for \"Yaleem\""),
     LISTENING_FOLLOWUP("follow-up open"),
     PROCESSING("thinking")
 }
@@ -348,7 +348,7 @@ class WakeWordService : Service() {
     private fun openWindowAndListen() {
         state = ListenState.LISTENING_FOLLOWUP
         followUpUntil = FollowUpWindow.open(SystemClock.uptimeMillis(), followUpSeconds)
-        updateNotification("Listening — go ahead, or say \\"that's all\\"")
+        updateNotification("Listening — go ahead, or say \"that's all\"")
         main.removeCallbacks(closeFollowUp)
         main.postDelayed(closeFollowUp, FollowUpWindow.windowMs(followUpSeconds))
         main.post { listenAgain(REPLY_DELAY_MS) }
@@ -361,7 +361,7 @@ class WakeWordService : Service() {
         runCatching { recognizer?.cancel() }
         closeWindow(ListenState.IDLE)
         busyWithCommand = false
-        updateNotification("Idle — say \\"Yaleem\\" when you need me")
+        updateNotification("Idle — say \"Yaleem\" when you need me")
         ValeemAck()
     }
 
@@ -377,7 +377,7 @@ class WakeWordService : Service() {
         stopVoice()
         runCatching { recognizer?.cancel() }
         closeWindow(ListenState.LISTENING_WAKE)
-        updateNotification("Say \\"Yaleem <command>\\"…")
+        updateNotification("Say \"Yaleem <command>\"…")
         listenAgain(250L)
     }
 
