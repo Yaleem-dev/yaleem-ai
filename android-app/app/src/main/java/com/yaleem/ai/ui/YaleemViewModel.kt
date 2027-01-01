@@ -1,6 +1,6 @@
 package com.yaleem.ai.ui
 
-import android.app.Application
+import android.media.MediaPlayer
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -11,7 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.yaleem.ai.core.AiClient
 import com.yaleem.ai.core.CommandRouter
-import com.yaleem.ai.core.MobileData
+import com.yaleem.ai.core.Latency
 import com.yaleem.ai.core.Network
 import com.yaleem.ai.core.QuizMode
 import com.yaleem.ai.core.RouteKind
@@ -20,7 +20,7 @@ import com.yaleem.ai.data.Inbound
 import com.yaleem.ai.data.MemoryDb
 import com.yaleem.ai.data.Note
 import com.yaleem.ai.data.Plan
-import com.yaleem.ai.data.SettingsStore
+import com.yaleem.ai.data.Turn
 import com.yaleem.ai.data.Turn
 import com.yaleem.ai.service.WakeWordService
 import kotlinx.coroutines.CancellationException
@@ -29,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import android.app.Application
 
 data class ChatMessage(
     val id: Long,
@@ -49,6 +50,8 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
     private val db = MemoryDb.get(app)
     private val settingsStore = SettingsStore(app)
     private val voice = VoiceController(app)
+    private val voiceNotes = VoiceNotes(app)
+    private var player: MediaPlayer? = null
     private val main = Handler(Looper.getMainLooper())
 
     /** The in-flight request, so Stop can cancel it instead of waiting out the timeout. */
@@ -89,6 +92,28 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
     /** True while the data prompt is running and a task is parked behind it. */
     var dataPromptBusy by mutableStateOf(false)
         private set
+
+    // ------------------------------------------------------------- voice notes (B4)
+    var recording by mutableStateOf(false)
+        private set
+    var recordSeconds by mutableStateOf(0L)
+        private set
+    var recordLevel by mutableStateOf(0f)
+        private set
+    var voiceNotePath by mutableStateOf<String?>(null)
+        private set
+
+    private var recordStartedAt = 0L
+
+    /** Ticks the recording timer and the level meter while a voice note is captured. */
+    private val recordTick = object : Runnable {
+        override fun run() {
+            if (!recording) return
+            recordSeconds = (System.currentTimeMillis() - recordStartedAt) / 1000L
+            recordLevel = voiceNotes.amplitude()
+            main.postDelayed(this, 200L)
+        }
+    }
 
     private var nextId = 1L
     private val unregisterNetwork: () -> Unit
@@ -227,6 +252,72 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
             lower.contains("job was cancelled") || lower.contains("job was canceled")
         ) return null
         return clean
+    }
+
+    // ------------------------------------------------------- voice notes (B4)
+
+    /**
+     * Tap to record, tap again to stop. The microphone is held only while [recording] is
+     * true and released in the same call that ends it; the file is transcribed by Groq's
+     * free Whisper tier and both the transcript and the audio path land in SQLite.
+     */
+    fun toggleVoiceNote() {
+        if (!recording) {
+            voice.stop()
+            val error = voiceNotes.start()
+            if (error != null) {
+                addYaleem(error, "!")
+                return
+            }
+            recording = true
+            recordSeconds = 0L
+            recordLevel = 0f
+            recordStartedAt = System.currentTimeMillis()
+            main.post(recordTick)
+            return
+        }
+
+        recording = false
+        main.removeCallbacks(recordTick)
+        recordLevel = 0f
+        val (file, durationMs) = voiceNotes.stop()
+        if (file == null) {
+            addYaleem("Recording was too short or the microphone failed — nothing saved.", "!")
+            return
+        }
+        voiceNotePath = file.absolutePath
+        addYaleem("Voice note saved (${durationMs / 1000}s). Transcribing…", "🎙 voice note")
+
+        viewModelScope.launch {
+            val transcript = voiceNotes.transcribe(file, settingsStore)
+            val ok = !transcript.startsWith("Transcription failed") &&
+                !transcript.startsWith("Transcription needs")
+            val stored = if (ok) transcript else "(no transcript)"
+            db.addVoiceNote(file.absolutePath, stored, durationMs)
+            if (ok) db.addNote(transcript.take(500))
+            addYaleem(transcript, if (ok) "🎙 transcript" else "!")
+            if (ok && !voice.muted) voice.speak(transcript)
+            refreshMemory()
+        }
+    }
+
+    /** Plays the most recent voice note back through the phone's speaker. */
+    fun playVoiceNote() {
+        val path = voiceNotePath ?: return
+        runCatching {
+            player?.release()
+            player = MediaPlayer().apply {
+                setDataSource(path)
+                setOnCompletionListener { runCatching { it.release() } ; player = null }
+                prepare()
+                start()
+            }
+        }.onFailure { addYaleem("Couldn't play the note: ${it.message ?: it::class.java.simpleName}", "!") }
+    }
+
+    fun stopPlayback() {
+        runCatching { player?.release() }
+        player = null
     }
 
     /** Flips the spoken voice between "Robot Male" and the engine default, live. */

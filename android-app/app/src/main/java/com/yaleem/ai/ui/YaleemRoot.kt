@@ -44,7 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yaleem.ai.core.VoiceController
-import com.yaleem.ai.ui.theme.GoodGreen
+import com.yaleem.ai.ui.theme.YaleemGold
 import com.yaleem.ai.ui.theme.MidnightNavy
 import com.yaleem.ai.ui.theme.MidnightNavyDeep
 import com.yaleem.ai.ui.theme.SurfaceNavy
@@ -113,19 +113,19 @@ private fun Header(vm: YaleemViewModel) {
         }
         Row(
             modifier = Modifier
-                .border(1.dp, if (vm.online) GoodGreen else WarnAmber, CircleShape)
+                .border(1.dp, if (vm.online) YaleemGold else WarnAmber, CircleShape)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .size(7.dp)
-                    .background(if (vm.online) GoodGreen else WarnAmber, CircleShape)
+                    .background(if (vm.online) YaleemGold else WarnAmber, CircleShape)
             )
             Spacer(Modifier.width(6.dp))
             Text(
                 text = if (vm.online) "online" else "offline",
-                color = if (vm.online) GoodGreen else WarnAmber,
+                color = if (vm.online) YaleemGold else WarnAmber,
                 fontSize = 11.sp
             )
         }
@@ -231,6 +231,44 @@ private fun ChatTab(vm: YaleemViewModel) {
             }
         }
 
+        if (vm.recording || vm.voiceNotePath != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (vm.recording) {
+                    Text(
+                        text = "● REC " + "%d:%02d".format(vm.recordSeconds / 60, vm.recordSeconds % 60),
+                        color = WarnAmber,
+                        fontSize = 13.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .width((6 + 140 * vm.recordLevel).dp)
+                            .height(6.dp)
+                            .background(YaleemGold, RoundedCornerShape(3.dp))
+                    )
+                } else {
+                    Text(
+                        text = "Voice note saved",
+                        color = TextMuted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { vm.playVoiceNote() }) {
+                        Text("Play", color = YaleemGold, fontSize = 13.sp)
+                    }
+                    TextButton(onClick = { vm.stopPlayback() }) {
+                        Text("Stop", color = TextMuted, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -239,6 +277,19 @@ private fun ChatTab(vm: YaleemViewModel) {
                 .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            TextButton(onClick = {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (granted) vm.toggleVoiceNote() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            }) {
+                Text(
+                    if (vm.recording) "■" else "🎙",
+                    fontSize = 18.sp,
+                    color = if (vm.recording) WarnAmber else YaleemGold
+                )
+            }
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },

@@ -37,6 +37,14 @@ data class Inbound(
     val createdAt: Long
 )
 
+data class VoiceNote(
+    val id: Long,
+    val path: String,
+    val transcript: String,
+    val durationMs: Long,
+    val createdAt: Long
+)
+
 data class StoredReminder(
     val id: Long,
     val at: Long,
@@ -93,6 +101,10 @@ class MemoryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, 
             createBaseTables(db)
             backend = installFts(db)
         }
+        if (oldVersion < 3) {
+            // v3 adds the voice_notes table (B4) — every statement is IF NOT EXISTS.
+            createBaseTables(db)
+        }
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -109,6 +121,17 @@ class MemoryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, 
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS voice_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL,
+                transcript TEXT NOT NULL,
+                duration_ms INTEGER NOT NULL,
                 created_at INTEGER NOT NULL
             )
             """.trimIndent()
@@ -327,6 +350,42 @@ class MemoryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, 
             put("created_at", System.currentTimeMillis())
         }
         return writableDatabase.insert("notes", null, values)
+    }
+
+    fun addVoiceNote(path: String, transcript: String, durationMs: Long): Long {
+        val values = ContentValues().apply {
+            put("path", path)
+            put("transcript", transcript)
+            put("duration_ms", durationMs)
+            put("created_at", System.currentTimeMillis())
+        }
+        return writableDatabase.insert("voice_notes", null, values)
+    }
+
+    fun recentVoiceNotes(limit: Int = 20): List<VoiceNote> {
+        val out = ArrayList<VoiceNote>()
+        try {
+            readableDatabase.rawQuery(
+                "SELECT id, path, transcript, duration_ms, created_at FROM voice_notes " +
+                    "ORDER BY id DESC LIMIT ?",
+                arrayOf(limit.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        VoiceNote(
+                            id = c.getLong(0),
+                            path = c.getString(1),
+                            transcript = c.getString(2),
+                            durationMs = c.getLong(3),
+                            createdAt = c.getLong(4)
+                        )
+                    )
+                }
+            }
+        } catch (e: SQLiteException) {
+            Log.w(TAG, "recentVoiceNotes failed: ${e.message}")
+        }
+        return out
     }
 
     fun recentNotes(limit: Int = 40): List<Note> {
@@ -571,7 +630,7 @@ class MemoryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         private const val TAG = "YaleemMemoryDb"
 
         private const val NAME = "yaleem_memory.db"
-        private const val VERSION = 2
+        private const val VERSION = 3
 
         private const val TABLE_TURNS_FTS = "chat_turns_fts"
         private const val TABLE_NOTES_FTS = "notes_fts"

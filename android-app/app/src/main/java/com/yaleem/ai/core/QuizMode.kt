@@ -98,6 +98,11 @@ object QuizMode {
         return if (AiClient.isFailure(graded)) "Quiz over — but grading failed: $graded" else graded
     }
 
+    /** B1 — a STOP-INTENT ends the quiz as well as the speech. */
+    fun cancel(context: Context) {
+        clear(context)
+    }
+
     private fun clear(context: Context) {
         prefs(context).edit()
             .remove(KEY_TOPIC)
