@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yaleem.ai.core.VoiceController
 import com.yaleem.ai.ui.theme.GoodGreen
 import com.yaleem.ai.ui.theme.MidnightNavy
 import com.yaleem.ai.ui.theme.MidnightNavyDeep
@@ -493,6 +494,25 @@ private fun KeysTab(vm: YaleemViewModel) {
             TextButton(onClick = { vm.toggleVoiceMuted() }) {
                 Text(
                     if (vm.voiceMuted) "Talk again" else "Mute",
+                    color = YaleemGold,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Voice preset: " + VoiceController.labelFor(vm.voicePreset),
+                color = TextPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { vm.toggleVoicePreset() }) {
+                Text(
+                    if (vm.voicePreset == VoiceController.PRESET_ROBOT) "Use Default" else "Use Robot Male",
                     color = YaleemGold,
                     fontWeight = FontWeight.SemiBold
                 )

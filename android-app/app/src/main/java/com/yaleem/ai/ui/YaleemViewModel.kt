@@ -24,6 +24,7 @@ import com.yaleem.ai.service.WakeWordService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 data class ChatMessage(
     val id: Long,
@@ -34,6 +35,9 @@ data class ChatMessage(
 
 private const val ROLE_USER = "user"
 private const val ROLE_YALEEM = "yaleem"
+
+/** The neutral marker a Stop leaves behind — deliberately not the "!" error badge. */
+private const val BADGE_STOPPED = "stopped"
 
 class YaleemViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -75,6 +79,8 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var voiceListening by mutableStateOf(false)
         private set
+    var voicePreset by mutableStateOf(VoiceController.PRESET_ROBOT)
+        private set
 
     private var nextId = 1L
     private val unregisterNetwork: () -> Unit
@@ -82,6 +88,7 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
     init {
         voice.start()
         voiceMuted = voice.muted
+        voicePreset = voice.preset
         voiceListening = WakeWordService.isRunning
         loadKeys()
         refreshMemory()
@@ -121,13 +128,20 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
         activeJob = viewModelScope.launch {
             try {
                 val outcome = router.execute(text)
+                // A cancelled request is a clean stop, never an error bubble. Anything that
+                // smells like a coroutine cancellation is dropped and the turn becomes "Stopped."
+                val answer = scrubCancellation(outcome.text)
+                if (answer == null) {
+                    markStopped()
+                    return@launch
+                }
                 val badge = when (outcome.kind) {
                     RouteKind.INSTANT -> "⚡ on-device"
                     RouteKind.ANSWERED -> "🌐"
                     RouteKind.NEEDS_NETWORK -> "offline"
                     RouteKind.ERROR -> "!"
                 }
-                addYaleem(outcome.text, badge)
+                addYaleem(answer, badge)
 
                 pendingRetry = outcome.retry
                 if (outcome.kind == RouteKind.NEEDS_NETWORK) {
@@ -136,10 +150,11 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // Read the reply aloud unless the user muted the voice.
                 voiceMuted = voice.muted
-                if (!voice.muted) voice.speak(outcome.text)
+                if (!voice.muted && !AiClient.isFailure(answer)) voice.speak(answer)
             } catch (cancelled: CancellationException) {
-                // Stop was pressed. Leave a marker so the transcript isn't a dangling question.
-                addYaleem("Stopped.", "cancelled")
+                // Stop was pressed. That is a clean state: one muted "Stopped." marker so the
+                // transcript isn't a dangling question, and no red failure text ever.
+                markStopped()
             } finally {
                 busy = false
                 activeJob = null
@@ -147,6 +162,40 @@ class YaleemViewModel(app: Application) : AndroidViewModel(app) {
                 main.post { voiceListening = WakeWordService.isRunning }
             }
         }
+    }
+
+    /**
+     * Writes the single "Stopped." marker for a cancelled request. Idempotent, so a Stop that
+     * reaches both the coroutine's catch and the router's rethrow still leaves one line.
+     */
+    private fun markStopped() {
+        val last = messages.lastOrNull()
+        if (last != null && last.role == ROLE_YALEEM && last.badge == BADGE_STOPPED) return
+        voice.stop()
+        addYaleem("Stopped.", BADGE_STOPPED)
+    }
+
+    /**
+     * Returns null when [text] is coroutine-cancellation noise ("StandaloneCoroutine was
+     * cancelled", "Job was cancelled") so it can never be rendered as an answer or an error.
+     */
+    private fun scrubCancellation(text: String): String? {
+        val clean = text.trim()
+        if (clean.isEmpty()) return null
+        val lower = clean.lowercase(Locale.US)
+        if (lower.contains("standalonecoroutine") ||
+            lower.contains("was cancelled") || lower.contains("was canceled") ||
+            lower.contains("job was cancelled") || lower.contains("job was canceled")
+        ) return null
+        return clean
+    }
+
+    /** Flips the spoken voice between "Robot Male" and the engine default, live. */
+    fun toggleVoicePreset() {
+        voicePreset = voice.togglePreset()
+        val label = VoiceController.labelFor(voicePreset)
+        addYaleem("Voice preset: $label.", "voice")
+        if (voicePreset == VoiceController.PRESET_ROBOT) voice.speak("Robot male voice on.")
     }
 
     /** The Stop button: cancel the coroutine, abort the socket, cut the voice. */

@@ -3,6 +3,7 @@ package com.yaleem.ai.core
 import android.content.Context
 import com.yaleem.ai.data.MemoryDb
 import com.yaleem.ai.data.SettingsStore
+import kotlinx.coroutines.CancellationException
 
 enum class RouteKind { INSTANT, ANSWERED, NEEDS_NETWORK, ERROR }
 
@@ -64,6 +65,8 @@ class CommandRouter(private val context: Context) {
         if (!looksLikeCommand) {
             val action = try {
                 NaturalActions.run(raw, device, context)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 "Action failed: ${e.message ?: e::class.java.simpleName}"
             }
@@ -96,6 +99,11 @@ class CommandRouter(private val context: Context) {
             val text = dispatch(parsed, raw)
             db.addTurn("assistant", text)
             RouteOutcome(text, if (spec.requiresNetwork) RouteKind.ANSWERED else RouteKind.INSTANT)
+        } catch (cancelled: CancellationException) {
+            // Stop was pressed. CancellationException extends IllegalStateException, so a
+            // bare catch(Exception) used to turn Stop into "That failed: StandaloneCoroutine
+            // was cancelled" — a red error bubble for a button the user just pressed.
+            throw cancelled
         } catch (e: Exception) {
             val text = "That failed: ${e.message ?: e::class.java.simpleName}"
             db.addTurn("assistant", text)

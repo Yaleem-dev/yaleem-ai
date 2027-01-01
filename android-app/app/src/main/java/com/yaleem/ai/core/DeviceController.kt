@@ -105,26 +105,83 @@ class DeviceController(private val context: Context) {
         val pm = context.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
 
-        val match = pm.queryIntentActivities(launcher, 0).firstOrNull { info ->
-            info.loadLabel(pm).toString().trim().equals(q, ignoreCase = true)
-        } ?: pm.queryIntentActivities(launcher, 0).firstOrNull { info ->
-            info.loadLabel(pm).toString().contains(q, ignoreCase = true)
+        val installed = pm.queryIntentActivities(launcher, 0)
+
+        // The spoken name first, then every alias it is known by: "wa business" →
+        // "WhatsApp Business", "trading view" → "TradingView".
+        val names = listOf(q) + aliasTargets(q)
+        var packageName: String? = null
+        for (name in names) {
+            val match = installed.firstOrNull { info ->
+                info.loadLabel(pm).toString().trim().equals(name, ignoreCase = true)
+            } ?: installed.firstOrNull { info ->
+                info.loadLabel(pm).toString().contains(name, ignoreCase = true)
+            }
+            packageName = match?.activityInfo?.packageName
+                ?: name.takeIf { it.contains('.') && pm.getLaunchIntentForPackage(it) != null }
+            if (packageName != null) break
         }
 
-        val packageName = match?.activityInfo?.packageName
-            ?: q.takeIf { it.contains('.') && pm.getLaunchIntentForPackage(it) != null }
-            ?: return "No installed app matches \"$q\"."
-
-        val intent = pm.getLaunchIntentForPackage(packageName)
-            ?: return "Package $packageName has no launch activity."
+        val resolved = packageName ?: return "No installed app matches \"$q\"."
+        val intent = pm.getLaunchIntentForPackage(resolved)
+            ?: return "Package $resolved has no launch activity."
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             context.startActivity(intent)
-            val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString() }
-                .getOrDefault(packageName)
+            val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(resolved, 0)).toString() }
+                .getOrDefault(resolved)
             "Opened $label."
         } catch (e: Exception) {
-            "Could not launch $packageName: ${e.message}"
+            "Could not launch $resolved: ${e.message}"
+        }
+    }
+
+    /**
+     * Spoken names → what the launcher actually calls the app or its package.
+     *
+     * "WhatsApp Business" is labelled "WA Business" on some phones and "WhatsApp
+     * Business" on others, "TradingView" is one word on the launcher, and people say
+     * "trading view", "wa business", "insta", "tv chart". Matching only the literal
+     * query is why those launches used to fail.
+     */
+    private fun aliasTargets(query: String): List<String> {
+        val key = query.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), " ").trim()
+            .replace(Regex("\\s+"), " ")
+        val compact = key.replace(" ", "")
+        return when {
+            key == "whatsapp business" || compact == "whatsappbusiness" ||
+                key == "wa business" || compact == "wabusiness" ||
+                key == "whatsapp biz" || compact == "whatsappbiz" ||
+                key == "business whatsapp" || key == "whatsapp for business" ->
+                listOf("WhatsApp Business", "WA Business", "com.whatsapp.w4b")
+            key == "whatsapp" || key == "whats app" || compact == "whatsapp" || key == "wa" ||
+                key == "whatsap" ->
+                listOf("WhatsApp", "com.whatsapp")
+            key == "tradingview" || key == "trading view" || compact == "tradingview" ||
+                key == "trading veiw" || key == "tv chart" ->
+                listOf("TradingView", "com.tradingview.tradingviewapp")
+            key == "instagram" || key == "insta" || key == "ig" ->
+                listOf("Instagram", "com.instagram.android")
+            key == "telegram" || key == "tg" -> listOf("Telegram", "org.telegram.messenger")
+            key == "gmail" || key == "google mail" || key == "mail" ->
+                listOf("Gmail", "com.google.android.gm")
+            key == "spotify" -> listOf("Spotify", "com.spotify.music")
+            key == "youtube" || key == "you tube" -> listOf("YouTube", "com.google.android.youtube")
+            key == "chrome" || key == "google chrome" -> listOf("Chrome", "com.android.chrome")
+            key == "x" || key == "twitter" -> listOf("X", "Twitter", "com.twitter.android")
+            key == "linkedin" -> listOf("LinkedIn", "com.linkedin.android")
+            key == "maps" || key == "google maps" ->
+                listOf("Maps", "Google Maps", "com.google.android.apps.maps")
+            key == "play store" || key == "google play" || key == "playstore" ->
+                listOf("Google Play Store", "Play Store", "com.android.vending")
+            key == "photos" || key == "gallery" || key == "google photos" ->
+                listOf("Photos", "Gallery", "Google Photos")
+            key == "phone" || key == "dialer" -> listOf("Phone", "Dialer")
+            key == "messages" || key == "sms" || key == "texts" -> listOf("Messages", "SMS")
+            key == "camera" -> listOf("Camera")
+            key == "settings" -> listOf("Settings")
+            key == "clock" || key == "alarms" -> listOf("Clock", "Alarms")
+            else -> emptyList()
         }
     }
 
