@@ -16,7 +16,8 @@ import java.util.Locale
  */
 object NaturalActions {
 
-    private const val FLAGS = RegexOption.IGNORE_CASE
+    /** Kotlin forbids const on RegexOption — a Set<RegexOption> val is what Regex takes. */
+    private val FLAGS = setOf(RegexOption.IGNORE_CASE)
 
     private val SCREENSHOT = Regex(
         "^(?:please\\s+)?(?:take\\s+|grab\\s+|capture\\s+)?(?:a\\s+)?(?:screenshot|screen shot|screen capture|screen)$",
